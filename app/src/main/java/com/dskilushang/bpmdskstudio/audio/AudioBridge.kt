@@ -1,15 +1,19 @@
 package com.dskilushang.bpmdskstudio.audio
 
+import android.content.Context
+
 /**
- * Explicit Kotlin/JNI boundary. Keep platform UI independent of native internals.
- * Audio lifecycle and playback commands will be added with the JUCE engine contract.
+ * Kotlin/JNI boundary for the Android JUCE audio engine.
+ * All device and playback operations are owned by native C++.
  */
 object AudioBridge {
     init {
         System.loadLibrary("bpmengine")
     }
 
+    external fun nativeInitialize(context: Context): String
     external fun nativeGetEngineVersion(): String
-    external fun nativeSetMasterGain(gain: Float)
-    external fun nativeGetMasterGain(): Float
+    external fun nativeStartTestTone(): String
+    external fun nativeStopTestTone()
+    external fun nativeIsAudioRunning(): Boolean
 }
