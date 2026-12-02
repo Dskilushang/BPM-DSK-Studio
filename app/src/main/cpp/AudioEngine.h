@@ -39,6 +39,7 @@ private:
     std::unique_ptr<juce::AudioDeviceManager> deviceManager;
     juce::AudioSourcePlayer sourcePlayer;
     juce::AudioFormatManager formatManager;
+    juce::TimeSliceThread readAheadThread{"BPM-DSK Deck Read Ahead"};
     juce::AudioTransportSource deckA;
     juce::AudioTransportSource deckB;
     juce::AudioBuffer<float> deckABuffer;
