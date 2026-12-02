@@ -1,49 +1,52 @@
 # Foundation architecture
 
-## Boundary
+## Product scope
+
+BPM-DSK Studio Pro is being built as an **Android mobile application only** in this product phase. iOS, Windows and macOS are out of scope. No PC software or parallel desktop build is planned.
+
+## Android application boundary
 
 Android Compose UI -> Kotlin AudioBridge -> JNI -> native C++ engine.
 
-The current native library is deliberately only a bridge-validation stub. It exposes an engine version and an atomic master-gain parameter. It does not open an audio device or play audio.
+The current native library is a bridge-validation stub. It exposes an engine version and an atomic master-gain parameter. It does not open an audio device or play audio.
 
 ## JUCE engine decision
 
-The product decision is JUCE in C++ for the shared audio engine. Pin the first integration to **JUCE 9.0.6** rather than tracking a moving branch. Update that pin only through a deliberate dependency upgrade and a complete platform build.
+The approved audio engine is JUCE in C++, pinned to **JUCE 9.0.6** for the first integration. Keep Android-specific build and lifecycle decisions explicit; do not infer Android support from a desktop JUCE build.
 
-Official JUCE references:
+Official references:
 - Android exporter workflow: https://juce.com/tutorials/tutorial_android_studio/
-- JUCE CMake API and its supported project types: https://github.com/juce-framework/JUCE/blob/9.0.6/docs/CMake%20API.md
-- JUCE Android initialization API: https://github.com/juce-framework/JUCE/blob/9.0.6/modules/juce_core/threads/juce_Thread.h
-- JUCE release history: https://github.com/juce-framework/JUCE/releases/tag/9.0.6
+- JUCE CMake API: https://github.com/juce-framework/JUCE/blob/9.0.6/docs/CMake%20API.md
+- JUCE release: https://github.com/juce-framework/JUCE/releases/tag/9.0.6
 
-JUCE's documented CMake project API does not currently support Android application targets. The Android exporter in Projucer is the official Android project-generation path. A Kotlin/Compose host can still load a JUCE-built native library, but the library build and Android packaging must be validated as a distinct integration step; desktop CMake success is not evidence of Android compatibility.
+JUCE's documented CMake project API does not currently provide Android application targets. The documented Android route uses the Projucer Android exporter to generate an Android Studio project. The product app already uses Kotlin/Compose, so integration must prove that a JUCE native library can be built and packaged into this existing Android host. The native library build route must be validated with the pinned JUCE release before adding playback features.
 
-For a non-JUCE Android host that loads a JUCE native library, JUCE requires Android initialization before JUCE APIs are used. The JUCE API documents `juce::Thread::initialiseJUCE(JNIEnv*, Context)`; its Java helper is available in Projucer-generated Android projects. For a custom host, the matching JNI helper must be included and initialization must be performed at application startup. Calls into JUCE from additional native-attached Java threads must follow JUCE's thread initialization requirements.
+For a custom Android host loading a JUCE native library, initialize JUCE before invoking JUCE APIs. Use the Android initialization helper/API supplied by the pinned JUCE release and validate the Java/JNI startup sequence against its generated Android project. Ensure any additional native-attached threads follow JUCE's Android thread initialization requirements.
 
-JUCE's Android audio-device module can use Oboe as its backend. This is JUCE-managed platform audio I/O, not a return to the removed custom Oboe engine.
+JUCE's Android audio-device module can use Oboe as its backend. This is JUCE-managed platform audio I/O, not the removed custom Oboe engine.
 
-## First JUCE integration milestone
+## First JUCE Android milestone
 
-Build and package a minimal JUCE-backed native library into the existing Android app. Its only audio function at this milestone is a controlled test signal with start/stop and output-device lifecycle handling.
+Build and package a minimal JUCE-backed native library into the existing Android app. Its only audio function is a controlled test signal with start/stop and output-device lifecycle handling.
 
 Acceptance criteria:
 1. The Android APK builds from the repository's pinned JUCE source.
 2. The app loads the JUCE native library and initializes JUCE before any JUCE API call.
-3. The app opens the Android output device through JUCE and produces a controlled test tone.
+3. The app opens Android audio output through JUCE and produces a controlled test tone.
 4. Stop closes the audio device cleanly; repeated start/stop does not leak streams or crash.
-5. Audio state is observable by the Kotlin UI without polling or blocking the audio callback.
-6. CI builds the APK and runs native/unit checks before an APK is published.
+5. Audio state is exposed to Kotlin without blocking the real-time callback.
+6. CI builds the APK and runs native/unit checks.
 
-Do not add Deck A/B, decoding, EQ, sampler, mixer or crossfader until this audio-device milestone passes on CI and a physical Android device.
+Do not add Deck A/B, decoding, EQ, sampler, mixer or crossfader until this milestone passes on CI and a physical Android device.
 
 ## Real-time invariants
 
 - Decode and prepare PCM on worker threads.
-- Audio callback performs bounded, predictable work only.
+- The audio callback performs bounded, predictable work only.
 - No file I/O, decoding, blocking mutexes, UI calls or unbounded allocation in the callback.
-- Deck state changes are transferred to the audio thread using a tested lock-free or bounded command mechanism.
-- PCM format is explicit: sample rate, channel count, sample representation and interleaving.
-- Device sample-rate changes and stream errors have defined recovery paths.
+- Transfer deck-state changes to the audio thread using a tested lock-free or bounded command mechanism.
+- Define sample rate, channel count, sample representation and interleaving explicitly.
+- Define device sample-rate changes and stream-error recovery.
 
 ## Current milestone
 
