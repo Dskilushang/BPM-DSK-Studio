@@ -6,38 +6,46 @@ BPM-DSK Studio Pro is being built as an **Android mobile application only** in t
 
 ## Android application boundary
 
-Android Compose UI -> Kotlin AudioBridge -> JNI -> native C++ engine.
+Android Compose UI -> Kotlin AudioBridge -> JNI -> JUCE C++ audio engine.
 
-The current native library is a bridge-validation stub. It exposes an engine version and an atomic master-gain parameter. It does not open an audio device or play audio.
+## JUCE version and build
 
-## JUCE engine decision
+The project pins **JUCE 9.0.6** using CMake FetchContent. The Android native target links the JUCE modules:
+- `juce_core`
+- `juce_events`
+- `juce_audio_basics`
+- `juce_audio_devices`
 
-The approved audio engine is JUCE in C++, pinned to **JUCE 9.0.6** for the first integration. Keep Android-specific build and lifecycle decisions explicit; do not infer Android support from a desktop JUCE build.
+The JUCE CMake API documentation states that JUCE application target helpers do not currently support Android. This project therefore uses its existing Android Gradle/CMake host and links JUCE module targets into its own Android shared library; it does not call `juce_add_gui_app` or create a separate JUCE desktop/mobile application target. JUCE's module CMake support contains Android-specific handling for NDK system libraries and the bundled Oboe subdirectory.
 
-Official references:
-- Android exporter workflow: https://juce.com/tutorials/tutorial_android_studio/
+References:
+- JUCE 9.0.6 release: https://github.com/juce-framework/JUCE/releases/tag/9.0.6
 - JUCE CMake API: https://github.com/juce-framework/JUCE/blob/9.0.6/docs/CMake%20API.md
-- JUCE release: https://github.com/juce-framework/JUCE/releases/tag/9.0.6
+- JUCE Android thread initialization API: https://github.com/juce-framework/JUCE/blob/9.0.6/modules/juce_core/threads/juce_Thread.h
+- JUCE audio devices module: https://github.com/juce-framework/JUCE/blob/9.0.6/modules/juce_audio_devices/juce_audio_devices.h
 
-JUCE's documented CMake project API does not currently provide Android application targets. The documented Android route uses the Projucer Android exporter to generate an Android Studio project. The product app already uses Kotlin/Compose, so integration must prove that a JUCE native library can be built and packaged into this existing Android host. The native library build route must be validated with the pinned JUCE release before adding playback features.
+## Android initialization and audio test
 
-For a custom Android host loading a JUCE native library, initialize JUCE before invoking JUCE APIs. Use the Android initialization helper/API supplied by the pinned JUCE release and validate the Java/JNI startup sequence against its generated Android project. Ensure any additional native-attached threads follow JUCE's Android thread initialization requirements.
+The Kotlin host passes its Android Context through JNI. Native code calls `juce::Thread::initialiseJUCE(JNIEnv*, Context)` before using JUCE APIs.
 
-JUCE's Android audio-device module can use Oboe as its backend. This is JUCE-managed platform audio I/O, not the removed custom Oboe engine.
+The first native audio implementation:
+- Creates a JUCE AudioDeviceManager with zero input channels and two output channels.
+- Uses JUCE's Android audio backend (Oboe is enabled by default in JUCE 9.0.6).
+- Uses an AudioSourcePlayer to feed a 440 Hz sine-wave test signal.
+- Exposes start, stop and running-state commands through AudioBridge.
+- Stops the test signal when the Android activity enters the stopped state.
 
-## First JUCE Android milestone
+This is a test-tone milestone only. It is not yet a DJ player, Deck A/B implementation, decoder or mixer.
 
-Build and package a minimal JUCE-backed native library into the existing Android app. Its only audio function is a controlled test signal with start/stop and output-device lifecycle handling.
+## Acceptance criteria
 
-Acceptance criteria:
-1. The Android APK builds from the repository's pinned JUCE source.
-2. The app loads the JUCE native library and initializes JUCE before any JUCE API call.
-3. The app opens Android audio output through JUCE and produces a controlled test tone.
-4. Stop closes the audio device cleanly; repeated start/stop does not leak streams or crash.
-5. Audio state is exposed to Kotlin without blocking the real-time callback.
-6. CI builds the APK and runs native/unit checks.
-
-Do not add Deck A/B, decoding, EQ, sampler, mixer or crossfader until this milestone passes on CI and a physical Android device.
+1. Android APK compiles with the pinned JUCE source.
+2. App loads the JUCE native library and initializes JUCE before using JUCE APIs.
+3. App opens Android audio output and produces the 440 Hz test tone.
+4. Repeated start/stop closes and reopens the output device without leaks or crashes.
+5. The callback performs bounded work and takes no application mutex.
+6. CI builds the APK and runs unit tests.
+7. Physical-device testing confirms output through the phone speaker and a wired/Bluetooth output where supported.
 
 ## Real-time invariants
 
@@ -50,4 +58,4 @@ Do not add Deck A/B, decoding, EQ, sampler, mixer or crossfader until this miles
 
 ## Current milestone
 
-Android application shell and JNI boundary validation only. No audio playback is claimed.
+JUCE Android test-tone integration is committed to `main`. CI compilation and physical-device playback validation are the next acceptance gates. No audio playback success is claimed until both are confirmed.
