@@ -21,19 +21,15 @@ import com.dskilushang.bpmdskstudio.audio.AudioBridge
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private var engineInitialized = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val initializationMessage = runCatching {
-            AudioBridge.nativeInitialize(this)
-        }.getOrElse {
-            "Initialisation JUCE impossible : ${it.javaClass.simpleName}: ${it.message.orEmpty()}"
-        }
-        val engineVersion = runCatching {
-            AudioBridge.nativeGetEngineVersion()
-        }.getOrElse {
-            "Moteur natif indisponible : ${it.javaClass.simpleName}"
-        }
+        // Keep native JUCE/JNI initialization out of Activity startup.
+        // The UI must be able to render independently of the audio engine.
+        val initializationMessage = "Interface prête. Initialisez le moteur audio pour continuer."
+        val engineVersion = "BPM-DSK Studio Pro · Android"
 
         setContent {
             MaterialTheme(
@@ -48,6 +44,15 @@ class MainActivity : ComponentActivity() {
                     DeckStudioScreen(
                         engineVersion = engineVersion,
                         initializationMessage = initializationMessage,
+                        onInitializeEngine = {
+                            runCatching {
+                                val message = AudioBridge.nativeInitialize(this)
+                                engineInitialized = true
+                                AudioBridge.nativeGetEngineVersion() to message
+                            }.getOrElse {
+                                "Échec JUCE/JNI : ${it.javaClass.simpleName}: ${it.message.orEmpty()}" to ""
+                            }
+                        },
                         copySelectedAudio = { uri, deck ->
                             copyAudioToCache(uri, deck)
                         }
@@ -75,7 +80,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        runCatching { AudioBridge.nativeShutdown() }
+        if (engineInitialized) {
+            runCatching { AudioBridge.nativeShutdown() }
+            engineInitialized = false
+        }
         super.onStop()
     }
 }
@@ -84,6 +92,7 @@ class MainActivity : ComponentActivity() {
 private fun DeckStudioScreen(
     engineVersion: String,
     initializationMessage: String,
+    onInitializeEngine: () -> Pair<String, String>,
     copySelectedAudio: (Uri, Int) -> Pair<String, String>
 ) {
     var status by remember { mutableStateOf(initializationMessage) }
@@ -137,6 +146,17 @@ private fun DeckStudioScreen(
         }
 
         Text(engineVersion, color = Color.LightGray, fontSize = 11.sp)
+        Button(
+            onClick = {
+                val (version, message) = onInitializeEngine()
+                if (message.isNotBlank()) status = message
+                if (version.startsWith("Échec")) status = version
+                else if (version.isNotBlank()) status = version
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("INITIALISER LE MOTEUR AUDIO")
+        }
 
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             DeckPanel(
