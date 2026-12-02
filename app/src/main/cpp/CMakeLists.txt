@@ -29,6 +29,7 @@ find_library(android-lib android REQUIRED)
 
 target_link_libraries(bpmengine PRIVATE
     juce::juce_audio_devices
+    juce::juce_audio_formats
     juce::juce_audio_basics
     juce::juce_events
     juce::juce_core
