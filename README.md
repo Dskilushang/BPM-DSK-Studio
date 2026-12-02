@@ -1,30 +1,34 @@
 # BPM-DSK Studio Pro
 
-Cross-platform DJ playback and mixing application.
+**Product scope: Android mobile application only.**
 
-## Approved product architecture
+The current product phase targets Android phones and tablets. iOS, Windows and macOS applications are explicitly out of scope and are not being developed in parallel.
 
-- Native user interface on Android, iOS, Windows and macOS.
-- Shared C++ audio engine based on JUCE.
-- MIDI and external controllers are planned for a later phase.
-- Real-time audio callbacks must never perform disk I/O, decoding, blocking locks, memory-heavy work or UI calls.
+## Approved Android architecture
 
-## Foundation rebuild status
+- Android UI: Kotlin + Jetpack Compose.
+- Audio engine: JUCE 9.0.6 in C++.
+- UI/native boundary: Kotlin AudioBridge + JNI.
+- Android audio I/O: JUCE Android backend (including JUCE-managed Oboe where enabled).
+- MIDI and external controllers: later phase; keep the engine architecture extensible without implementing controller support yet.
+- Real-time audio callbacks must never perform disk I/O, decoding, blocking locks, unbounded allocation or UI calls.
 
-This branch replaces the unstable Android experiment with a clean Android application shell and a small, explicit Kotlin/JNI boundary.
+## Foundation status
 
-**Audio playback is not implemented in this milestone.** The old Oboe engine was removed rather than carried forward because its synchronization, lifecycle and PCM format contracts were not reliable enough for a production foundation.
+The Android application shell and basic Kotlin/JNI bridge are in place. The current native library only exposes engine version and master-gain test functions. **It does not play audio yet.**
 
-The next engineering milestone is to integrate JUCE using a supported Android build path, then validate the native engine before adding deck and mixer features.
+The next milestone is a minimal JUCE Android integration that initializes JUCE, opens Android audio output, and plays a controlled test signal with reliable start/stop lifecycle handling.
 
-## Milestones
+## Android milestones
 
-1. Android shell and JNI contract.
-2. JUCE engine integration and Android build validation.
-3. Stereo PCM decode and worker-thread preloading.
-4. Deck A/B, mixer, EQ, Cue/CUP, loops and crossfader.
-5. Automated tests, device tests and long-duration stability.
-6. Native UI and packaging for iOS, Windows and macOS.
+1. Android application shell and JNI contract.
+2. JUCE Android integration and native initialization.
+3. Audio output test signal; repeated start/stop and lifecycle validation on a physical Android device.
+4. Stereo decoding and worker-thread preloading.
+5. Deck A/B, mixer, EQ, Cue/CUP, loops and crossfader.
+6. Recording, MIDI/controller integration, automated tests and long-duration stability.
+
+Do not add Deck A/B, decoding, EQ, sampler, mixer or crossfader until the JUCE audio-output milestone passes on CI and a physical Android device.
 
 ## CI build
 
