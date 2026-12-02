@@ -12,6 +12,12 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+# JUCE vendors Oboe. Keep strict warnings for our engine, but do not let
+# upstream Oboe unused-parameter warnings become fatal under JUCE's -Werror.
+if (TARGET oboe)
+    target_compile_options(oboe PRIVATE -Wno-error=unused-parameter)
+endif()
+
 add_library(bpmengine SHARED
     native-lib.cpp
     AudioEngine.cpp
