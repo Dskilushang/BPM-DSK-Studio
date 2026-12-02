@@ -1,26 +1,42 @@
 #include <jni.h>
-#include <atomic>
+
+#include "AudioEngine.h"
+
+#include <string>
 
 namespace {
-std::atomic<float> masterGain{0.85F};
-constexpr const char* kEngineVersion = "BPM-DSK Native Foundation 0.2.0";
+jstring toJavaString(JNIEnv* env, const std::string& value) {
+    return env->NewStringUTF(value.c_str());
+}
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeInitialize(
+    JNIEnv* env, jobject, jobject androidContext) {
+    getAudioEngine().initialise(env, androidContext);
+    return toJavaString(env, "JUCE 9.0.6 initialisé.");
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetEngineVersion(
-    JNIEnv* env, jobject /* instance */) {
-    return env->NewStringUTF(kEngineVersion);
+    JNIEnv* env, jobject) {
+    return toJavaString(env, "BPM-DSK JUCE Android Engine 9.0.6");
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeStartTestTone(
+    JNIEnv* env, jobject) {
+    return toJavaString(env, getAudioEngine().startTestTone());
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetMasterGain(
-    JNIEnv* /* env */, jobject /* instance */, jfloat gain) {
-    const float bounded = gain < 0.0F ? 0.0F : (gain > 1.0F ? 1.0F : gain);
-    masterGain.store(bounded, std::memory_order_relaxed);
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeStopTestTone(
+    JNIEnv*, jobject) {
+    getAudioEngine().stop();
 }
 
-extern "C" JNIEXPORT jfloat JNICALL
-Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetMasterGain(
-    JNIEnv* /* env */, jobject /* instance */) {
-    return masterGain.load(std::memory_order_relaxed);
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsAudioRunning(
+    JNIEnv*, jobject) {
+    return getAudioEngine().isRunning() ? JNI_TRUE : JNI_FALSE;
 }
