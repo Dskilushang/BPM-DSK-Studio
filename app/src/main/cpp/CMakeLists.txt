@@ -13,9 +13,12 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(JUCE)
 
 # JUCE vendors Oboe. Keep strict warnings for our engine, but do not let
-# upstream Oboe unused-parameter warnings become fatal under JUCE's -Werror.
+# known upstream Oboe warnings become fatal under JUCE's -Werror.
 if (TARGET oboe)
-    target_compile_options(oboe PRIVATE -Wno-error=unused-parameter)
+    target_compile_options(oboe PRIVATE
+        -Wno-error=unused-parameter
+        -Wno-error=sign-compare
+    )
 endif()
 
 add_library(bpmengine SHARED
