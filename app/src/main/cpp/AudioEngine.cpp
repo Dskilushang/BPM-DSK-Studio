@@ -1,6 +1,7 @@
 #include "AudioEngine.h"
 
 #include <algorithm>
+#include <stdexcept>
 
 AudioEngine::~AudioEngine() {
     shutdown();
@@ -14,6 +15,7 @@ void AudioEngine::initialise(void* jniEnv, void* androidContext) {
 
     juce::Thread::initialiseJUCE(jniEnv, androidContext);
     formatManager.registerBasicFormats();
+    readAheadThread.startThread();
     juceInitialised.store(true, std::memory_order_release);
 }
 
@@ -66,7 +68,7 @@ std::string AudioEngine::loadDeck(int deckIndex, const std::string& filePath) {
     auto readerSource = std::make_unique<juce::AudioFormatReaderSource>(reader.release(), true);
     auto& transport = transportFor(deckIndex);
     transport.stop();
-    transport.setSource(readerSource.release(), 32768, nullptr, sourceRate);
+    transport.setSource(readerSource.release(), 32768, &readAheadThread, sourceRate);
 
     if (deckIndex == 0) {
         deckALoaded.store(true, std::memory_order_release);
