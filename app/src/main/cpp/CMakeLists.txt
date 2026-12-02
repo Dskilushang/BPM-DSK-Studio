@@ -12,13 +12,6 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
-juce_add_modules(
-    "${JUCE_SOURCE_DIR}/modules/juce_core"
-    "${JUCE_SOURCE_DIR}/modules/juce_events"
-    "${JUCE_SOURCE_DIR}/modules/juce_audio_basics"
-    "${JUCE_SOURCE_DIR}/modules/juce_audio_devices"
-)
-
 add_library(bpmengine SHARED
     native-lib.cpp
     AudioEngine.cpp
