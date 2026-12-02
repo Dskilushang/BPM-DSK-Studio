@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_devices/juce_audio_devices.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -15,11 +16,21 @@ public:
     AudioEngine& operator=(const AudioEngine&) = delete;
 
     void initialise(void* jniEnv, void* androidContext);
-    std::string startTestTone();
-    void stop();
-    bool isRunning() const noexcept;
+    std::string loadDeck(int deckIndex, const std::string& filePath);
+    std::string playDeck(int deckIndex);
+    void pauseDeck(int deckIndex);
+    void stopDeck(int deckIndex);
+    void setCrossfader(float value) noexcept;
+    bool isDeckLoaded(int deckIndex) const noexcept;
+    bool isDeckPlaying(int deckIndex) const noexcept;
+    bool isAudioRunning() const noexcept;
+    void shutdown();
 
 private:
+    void ensureAudioOutput();
+    juce::AudioTransportSource& transportFor(int deckIndex);
+    const juce::AudioTransportSource& transportFor(int deckIndex) const;
+
     void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
     void releaseResources() override;
     void getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill) override;
@@ -27,11 +38,17 @@ private:
     std::mutex lifecycleMutex;
     std::unique_ptr<juce::AudioDeviceManager> deviceManager;
     juce::AudioSourcePlayer sourcePlayer;
+    juce::AudioFormatManager formatManager;
+    juce::AudioTransportSource deckA;
+    juce::AudioTransportSource deckB;
+    juce::AudioBuffer<float> deckABuffer;
+    juce::AudioBuffer<float> deckBBuffer;
+    std::atomic<float> crossfader{0.5F};
+    std::atomic<bool> deckALoaded{false};
+    std::atomic<bool> deckBLoaded{false};
     std::atomic<bool> juceInitialised{false};
-    std::atomic<bool> running{false};
-    std::atomic<double> frequencyHz{440.0};
-    double phase = 0.0;
-    double currentSampleRate = 44100.0;
+    std::atomic<bool> audioRunning{false};
+    double activeSampleRate = 44100.0;
 };
 
 AudioEngine& getAudioEngine();
