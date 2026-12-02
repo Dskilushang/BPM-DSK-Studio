@@ -5,6 +5,7 @@
 
 AudioEngine::~AudioEngine() {
     shutdown();
+    readAheadThread.stopThread(2000);
 }
 
 void AudioEngine::initialise(void* jniEnv, void* androidContext) {
