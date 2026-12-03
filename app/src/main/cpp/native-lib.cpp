@@ -2,13 +2,9 @@
 
 #include "AudioEngine.h"
 
-#include <mutex>
 #include <string>
 
 namespace {
-std::mutex juceInitialisationMutex;
-bool juceSubsystemInitialised = false;
-
 jstring toJavaString(JNIEnv* env, const std::string& value) {
     return env->NewStringUTF(value.c_str());
 }
@@ -25,17 +21,9 @@ std::string fromJavaString(JNIEnv* env, jstring value) {
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeInitialize(
-    JNIEnv* env, jobject, jobject androidContext) {
-    {
-        std::lock_guard<std::mutex> lock(juceInitialisationMutex);
-        if (!juceSubsystemInitialised) {
-            // JUCE must be initialised before constructing or using any JUCE object.
-            juce::Thread::initialiseJUCE(env, androidContext);
-            juceSubsystemInitialised = true;
-        }
-    }
-
-    // Construct the singleton only after JUCE's Android/JNI subsystem is ready.
+    JNIEnv* env, jobject) {
+    // Android JUCE/JNI setup is completed by com.rmsl.juce.Java.initialiseJUCE
+    // before this method is called. Only now may JUCE objects be constructed.
     getAudioEngine().initialise();
     return toJavaString(env, "JUCE 9.0.6 initialisé · moteur double Deck.");
 }
