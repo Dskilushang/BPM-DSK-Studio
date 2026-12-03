@@ -8,13 +8,12 @@ AudioEngine::~AudioEngine() {
     readAheadThread.stopThread(2000);
 }
 
-void AudioEngine::initialise(void* jniEnv, void* androidContext) {
+void AudioEngine::initialise() {
     std::lock_guard<std::mutex> lock(lifecycleMutex);
     if (juceInitialised.load(std::memory_order_acquire)) {
         return;
     }
 
-    juce::Thread::initialiseJUCE(jniEnv, androidContext);
     formatManager.registerBasicFormats();
     readAheadThread.startThread();
     juceInitialised.store(true, std::memory_order_release);
