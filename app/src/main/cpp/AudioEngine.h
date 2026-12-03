@@ -15,7 +15,7 @@ public:
     AudioEngine(const AudioEngine&) = delete;
     AudioEngine& operator=(const AudioEngine&) = delete;
 
-    void initialise(void* jniEnv, void* androidContext);
+    void initialise();
     std::string loadDeck(int deckIndex, const std::string& filePath);
     std::string playDeck(int deckIndex);
     void pauseDeck(int deckIndex);
