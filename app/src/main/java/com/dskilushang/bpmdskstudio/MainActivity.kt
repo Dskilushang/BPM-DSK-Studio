@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
                         initializationMessage = initializationMessage,
                         onInitializeEngine = {
                             runCatching {
-                                val message = AudioBridge.nativeInitialize(this)
+                                val message = AudioBridge.initializeEngine(this)
                                 engineInitialized = true
                                 AudioBridge.nativeGetEngineVersion() to message
                             }.getOrElse {
