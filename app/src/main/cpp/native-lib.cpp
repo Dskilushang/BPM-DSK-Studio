@@ -24,8 +24,12 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeInitialize(
     JNIEnv* env, jobject) {
     // Android JUCE/JNI setup is completed by com.rmsl.juce.Java.initialiseJUCE
     // before this method is called. Only now may JUCE objects be constructed.
-    getAudioEngine().initialise();
-    return toJavaString(env, "JUCE 9.0.6 initialisé · moteur double Deck.");
+    try {
+        getAudioEngine().initialise();
+        return toJavaString(env, "Moteur audio prêt · sortie Android ouverte · test 440 Hz émis.");
+    } catch (const std::exception& error) {
+        return toJavaString(env, std::string("Sortie audio indisponible : ") + error.what());
+    }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
