@@ -58,6 +58,8 @@ class MainActivity : ComponentActivity() {
                     DeckStudioScreen(
                         engineVersion = engineVersion,
                         initializationMessage = initializationMessage,
+                        onStartPlaybackService = { startAudioPlaybackService() },
+                        onStopPlaybackServiceIfIdle = { stopAudioPlaybackServiceIfIdle() },
                         onInitializeEngine = {
                             DiagnosticJournal.write("INFO", "Action utilisateur : initialiser le moteur audio.")
                             runCatching {
@@ -142,6 +144,8 @@ class MainActivity : ComponentActivity() {
 private fun DeckStudioScreen(
     engineVersion: String,
     initializationMessage: String,
+    onStartPlaybackService: () -> Unit,
+    onStopPlaybackServiceIfIdle: () -> Unit,
     onInitializeEngine: () -> Pair<String, String>,
     copySelectedAudio: (Uri, Int) -> Pair<String, String>,
     readJournal: () -> String,
@@ -277,7 +281,7 @@ private fun DeckStudioScreen(
                         DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck A : ${error.ifBlank { "OK" }}")
                         if (error.isBlank()) {
                             deckAPlaying = true
-                            startAudioPlaybackService()
+                            onStartPlaybackService()
                             status = "Deck A en lecture."
                         } else status = "Deck A : $error"
                     },
@@ -285,7 +289,7 @@ private fun DeckStudioScreen(
                         AudioBridge.nativePauseDeck(0)
                         DiagnosticJournal.write("INFO", "PAUSE Deck A.")
                         deckAPlaying = false
-                        stopAudioPlaybackServiceIfIdle()
+                        onStopPlaybackServiceIfIdle()
                         status = "Deck A en pause."
                     },
                     onStop = {
