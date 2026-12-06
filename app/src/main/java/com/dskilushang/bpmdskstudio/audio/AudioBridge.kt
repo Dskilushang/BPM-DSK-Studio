@@ -2,6 +2,7 @@ package com.dskilushang.bpmdskstudio.audio
 
 import android.content.Context
 import com.rmsl.juce.Java as JuceJava
+import com.dskilushang.bpmdskstudio.diagnostics.DiagnosticJournal
 
 /**
  * Single JNI boundary for the JUCE engine and both playback decks.
@@ -11,7 +12,9 @@ object AudioBridge {
     private var juceSubsystemInitialized = false
 
     init {
+        DiagnosticJournal.write("INFO", "Chargement de la bibliothèque native bpmengine.")
         System.loadLibrary("bpmengine")
+        DiagnosticJournal.write("INFO", "Bibliothèque native bpmengine chargée.")
     }
 
     /**
@@ -21,10 +24,15 @@ object AudioBridge {
     @Synchronized
     fun initializeEngine(context: Context): String {
         if (!juceSubsystemInitialized) {
+            DiagnosticJournal.write("INFO", "Initialisation des classes JNI JUCE : début.")
             JuceJava.initialiseJUCE(context.applicationContext)
             juceSubsystemInitialized = true
+            DiagnosticJournal.write("INFO", "Initialisation des classes JNI JUCE : terminée.")
         }
-        return nativeInitialize()
+        DiagnosticJournal.write("INFO", "Appel de nativeInitialize : début.")
+        val result = nativeInitialize()
+        DiagnosticJournal.write("INFO", "Retour nativeInitialize : $result")
+        return result
     }
 
     private external fun nativeInitialize(): String
