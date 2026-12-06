@@ -10,6 +10,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -146,12 +150,12 @@ private fun DeckStudioScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck ${if (selectingDeck == 0) "A" else "B"}.")
+            DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck \${if (selectingDeck == 0) "A" else "B"}.")
             runCatching {
                 val (path, name) = copySelectedAudio(uri, selectingDeck)
                 val error = AudioBridge.nativeLoadDeck(selectingDeck, path)
-                DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck(${selectingDeck}) : ${error.ifBlank { "OK" }}")
-                if (error.isNotBlank()) error("Deck ${if (selectingDeck == 0) "A" else "B"} : $error")
+                DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck(\${selectingDeck}) : \${error.ifBlank { "OK" }}")
+                if (error.isNotBlank()) error("Deck \${if (selectingDeck == 0) "A" else "B"} : $error")
                 if (selectingDeck == 0) {
                     deckAName = name
                     deckALoaded = true
@@ -161,153 +165,190 @@ private fun DeckStudioScreen(
                     deckBLoaded = true
                     deckBPlaying = false
                 }
-                status = "Fichier chargé dans le Deck ${if (selectingDeck == 0) "A" else "B"}."
+                status = "Fichier chargé dans le Deck \${if (selectingDeck == 0) "A" else "B"}."
             }.onFailure {
-                DiagnosticJournal.write("ERROR", "Échec chargement Deck : ${it.javaClass.name}: ${it.message}; ${it.stackTraceToString()}")
-                status = "Erreur de chargement : ${it.message.orEmpty()}"
+                DiagnosticJournal.write("ERROR", "Échec chargement Deck : \${it.javaClass.name}: \${it.message}; \${it.stackTraceToString()}")
+                status = "Erreur de chargement : \${it.message.orEmpty()}"
             }
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compact = maxHeight < 430.dp
+        Column(
+            modifier = Modifier.fillMaxSize().padding(
+                horizontal = if (compact) 6.dp else 20.dp,
+                vertical = if (compact) 4.dp else 14.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 12.dp)
         ) {
-            Column {
-                Text("BPM-DSK STUDIO PRO", color = Color(0xFFFFC247), fontSize = 23.sp, fontWeight = FontWeight.Black)
-                Text("JUCE 9 · Double Deck Android", color = Color.LightGray, fontSize = 12.sp)
-            }
-            Text("ENGINE 0.4", color = Color(0xFF42D6C5), fontWeight = FontWeight.Bold)
-        }
-
-        Text(engineVersion, color = Color.LightGray, fontSize = 11.sp)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = {
-                    val (version, message) = onInitializeEngine()
-                    engineReady = !version.startsWith("Échec") && message.startsWith("Moteur audio prêt")
-                    status = when {
-                        version.startsWith("Échec") -> version
-                        message.isNotBlank() -> message
-                        else -> version
-                    }
-                },
-                modifier = Modifier.weight(1.4f)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("INITIALISER")
-            }
-            OutlinedButton(
-                onClick = {
-                    journalContent = readJournal()
-                    showJournal = true
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("JOURNAL LOGS")
-            }
-        }
-
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            DeckPanel(
-                modifier = Modifier.weight(1f),
-                title = "DECK A",
-                fileName = deckAName,
-                loaded = deckALoaded,
-                playing = deckAPlaying,
-                accent = Color(0xFFFFC247),
-                onLoad = {
-                    selectingDeck = 0
-                    filePicker.launch(arrayOf("audio/*"))
-                },
-                onPlay = {
-                    val error = AudioBridge.nativePlayDeck(0)
-                    DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck A : ${error.ifBlank { "OK" }}")
-                    if (error.isBlank()) {
-                        deckAPlaying = true
-                        status = "Deck A en lecture."
-                    } else status = "Deck A : $error"
-                },
-                onPause = {
-                    AudioBridge.nativePauseDeck(0)
-                    DiagnosticJournal.write("INFO", "PAUSE Deck A.")
-                    deckAPlaying = false
-                    status = "Deck A en pause."
-                },
-                onStop = {
-                    AudioBridge.nativeStopDeck(0)
-                    DiagnosticJournal.write("INFO", "STOP Deck A.")
-                    deckAPlaying = false
-                    status = "Deck A arrêté."
-                }
-            )
-            DeckPanel(
-                modifier = Modifier.weight(1f),
-                title = "DECK B",
-                fileName = deckBName,
-                loaded = deckBLoaded,
-                playing = deckBPlaying,
-                accent = Color(0xFF42D6C5),
-                onLoad = {
-                    selectingDeck = 1
-                    filePicker.launch(arrayOf("audio/*"))
-                },
-                onPlay = {
-                    val error = AudioBridge.nativePlayDeck(1)
-                    DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck B : ${error.ifBlank { "OK" }}")
-                    if (error.isBlank()) {
-                        deckBPlaying = true
-                        status = "Deck B en lecture."
-                    } else status = "Deck B : $error"
-                },
-                onPause = {
-                    AudioBridge.nativePauseDeck(1)
-                    DiagnosticJournal.write("INFO", "PAUSE Deck B.")
-                    deckBPlaying = false
-                    status = "Deck B en pause."
-                },
-                onStop = {
-                    AudioBridge.nativeStopDeck(1)
-                    DiagnosticJournal.write("INFO", "STOP Deck B.")
-                    deckBPlaying = false
-                    status = "Deck B arrêté."
-                }
-            )
-        }
-
-        Card(
-            Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(Modifier.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("CROSSFADER", color = Color(0xFFFFC247), fontWeight = FontWeight.Bold)
-                    Text("A                         B", color = Color.LightGray, fontSize = 12.sp)
-                }
-                Slider(
-                    value = crossfader,
-                    onValueChange = {
-                        crossfader = it
-                        if (engineReady) {
-                            AudioBridge.nativeSetCrossfader(it)
-                            DiagnosticJournal.write("DEBUG", "Crossfader=${it}")
-                        } else {
-                            DiagnosticJournal.write("WARN", "Crossfader ignoré : moteur non initialisé.")
-                        }
-                    },
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFFFFC247),
-                        activeTrackColor = Color(0xFFFFC247),
-                        inactiveTrackColor = Color.DarkGray
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "BPM-DSK STUDIO PRO",
+                        color = Color(0xFFFFC247),
+                        fontSize = if (compact) 15.sp else 23.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
                     )
+                    Text(
+                        if (compact) "DOUBLE DECK · JUCE 9" else "JUCE 9 · Double Deck Android",
+                        color = Color.LightGray,
+                        fontSize = if (compact) 9.sp else 12.sp,
+                        maxLines = 1
+                    )
+                }
+                if (compact) {
+                    CompactHeaderAction("INIT", onClick = {
+                        val (version, message) = onInitializeEngine()
+                        engineReady = !version.startsWith("Échec") && message.startsWith("Moteur audio prêt")
+                        status = when {
+                            version.startsWith("Échec") -> version
+                            message.isNotBlank() -> message
+                            else -> version
+                        }
+                    }, accent = Color(0xFFFFC247))
+                    Spacer(Modifier.width(4.dp))
+                    CompactHeaderAction("LOGS", onClick = {
+                        journalContent = readJournal()
+                        showJournal = true
+                    }, accent = Color(0xFF42D6C5))
+                } else {
+                    Text("ENGINE 0.5", color = Color(0xFF42D6C5), fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (!compact) {
+                Text(engineVersion, color = Color.LightGray, fontSize = 11.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        val (version, message) = onInitializeEngine()
+                        engineReady = !version.startsWith("Échec") && message.startsWith("Moteur audio prêt")
+                        status = when {
+                            version.startsWith("Échec") -> version
+                            message.isNotBlank() -> message
+                            else -> version
+                        }
+                    }, modifier = Modifier.weight(1.4f)) { Text("INITIALISER LE MOTEUR AUDIO") }
+                    OutlinedButton(onClick = {
+                        journalContent = readJournal()
+                        showJournal = true
+                    }, modifier = Modifier.weight(1f)) { Text("JOURNAL LOGS") }
+                }
+            }
+
+            Row(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 12.dp)
+            ) {
+                DeckPanel(
+                    modifier = Modifier.weight(1f),
+                    title = "DECK A",
+                    fileName = deckAName,
+                    loaded = deckALoaded,
+                    playing = deckAPlaying,
+                    accent = Color(0xFFFFC247),
+                    compact = compact,
+                    onLoad = {
+                        selectingDeck = 0
+                        filePicker.launch(arrayOf("audio/*"))
+                    },
+                    onPlay = {
+                        val error = AudioBridge.nativePlayDeck(0)
+                        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck A : \${error.ifBlank { "OK" }}")
+                        if (error.isBlank()) {
+                            deckAPlaying = true
+                            status = "Deck A en lecture."
+                        } else status = "Deck A : $error"
+                    },
+                    onPause = {
+                        AudioBridge.nativePauseDeck(0)
+                        DiagnosticJournal.write("INFO", "PAUSE Deck A.")
+                        deckAPlaying = false
+                        status = "Deck A en pause."
+                    },
+                    onStop = {
+                        AudioBridge.nativeStopDeck(0)
+                        DiagnosticJournal.write("INFO", "STOP Deck A.")
+                        deckAPlaying = false
+                        status = "Deck A arrêté."
+                    }
+                )
+                DeckPanel(
+                    modifier = Modifier.weight(1f),
+                    title = "DECK B",
+                    fileName = deckBName,
+                    loaded = deckBLoaded,
+                    playing = deckBPlaying,
+                    accent = Color(0xFF42D6C5),
+                    compact = compact,
+                    onLoad = {
+                        selectingDeck = 1
+                        filePicker.launch(arrayOf("audio/*"))
+                    },
+                    onPlay = {
+                        val error = AudioBridge.nativePlayDeck(1)
+                        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck B : \${error.ifBlank { "OK" }}")
+                        if (error.isBlank()) {
+                            deckBPlaying = true
+                            status = "Deck B en lecture."
+                        } else status = "Deck B : $error"
+                    },
+                    onPause = {
+                        AudioBridge.nativePauseDeck(1)
+                        DiagnosticJournal.write("INFO", "PAUSE Deck B.")
+                        deckBPlaying = false
+                        status = "Deck B en pause."
+                    },
+                    onStop = {
+                        AudioBridge.nativeStopDeck(1)
+                        DiagnosticJournal.write("INFO", "STOP Deck B.")
+                        deckBPlaying = false
+                        status = "Deck B arrêté."
+                    }
                 )
             }
+
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(
+                    horizontal = if (compact) 10.dp else 18.dp,
+                    vertical = if (compact) 2.dp else 10.dp
+                )) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("CROSSFADER", color = Color(0xFFFFC247), fontWeight = FontWeight.Bold, fontSize = if (compact) 10.sp else 14.sp)
+                        Text("A                                      B", color = Color.LightGray, fontSize = if (compact) 9.sp else 12.sp)
+                    }
+                    Slider(
+                        value = crossfader,
+                        onValueChange = {
+                            crossfader = it
+                            if (engineReady) {
+                                AudioBridge.nativeSetCrossfader(it)
+                                DiagnosticJournal.write("DEBUG", "Crossfader=$it")
+                            } else {
+                                DiagnosticJournal.write("WARN", "Crossfader ignoré : moteur non initialisé.")
+                            }
+                        },
+                        modifier = Modifier.height(if (compact) 28.dp else 40.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFFFFC247),
+                            activeTrackColor = Color(0xFFFFC247),
+                            inactiveTrackColor = Color.DarkGray
+                        )
+                    )
+                }
+            }
+            if (!compact) {
+                Text(status, color = Color.LightGray, fontSize = 12.sp, maxLines = 2)
+            }
         }
-        Text(status, color = Color.LightGray, fontSize = 12.sp, maxLines = 2)
     }
 
     if (showJournal) {
@@ -343,6 +384,25 @@ private fun DeckStudioScreen(
 }
 
 @Composable
+private fun CompactHeaderAction(
+    label: String,
+    onClick: () -> Unit,
+    accent: Color
+) {
+    Box(
+        modifier = Modifier
+            .width(48.dp)
+            .height(30.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(7.dp))
+            .background(accent.copy(alpha = 0.16f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 private fun DeckPanel(
     modifier: Modifier,
     title: String,
@@ -350,6 +410,7 @@ private fun DeckPanel(
     loaded: Boolean,
     playing: Boolean,
     accent: Color,
+    compact: Boolean,
     onLoad: () -> Unit,
     onPlay: () -> Unit,
     onPause: () -> Unit,
@@ -359,33 +420,75 @@ private fun DeckPanel(
         modifier = modifier.fillMaxHeight(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(
-            Modifier.fillMaxSize().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            Text(title, color = accent, fontSize = 20.sp, fontWeight = FontWeight.Black)
-            Text(
-                if (playing) "LECTURE" else if (loaded) "PRÊT" else "VIDE",
-                color = if (playing) Color(0xFF42D6C5) else Color.LightGray,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(fileName, color = Color.White, fontSize = 13.sp, maxLines = 2, minLines = 2)
-            Spacer(Modifier.weight(1f))
-            Button(onClick = onLoad, modifier = Modifier.fillMaxWidth()) {
-                Text("CHARGER AUDIO")
+        if (compact) {
+            Column(
+                Modifier.fillMaxSize().padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                    Text(
+                        if (playing) "PLAY" else if (loaded) "READY" else "EMPTY",
+                        color = if (playing) Color(0xFF42D6C5) else Color.LightGray,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    fileName,
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    CompactDeckAction("LOAD", accent, true, onLoad, Modifier.weight(1f))
+                    CompactDeckAction("PLAY", accent, loaded && !playing, onPlay, Modifier.weight(1f))
+                    CompactDeckAction("PAUSE", accent, playing, onPause, Modifier.weight(1f))
+                    CompactDeckAction("STOP", accent, loaded, onStop, Modifier.weight(1f))
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = onPlay, enabled = loaded && !playing, modifier = Modifier.weight(1f)) {
-                    Text("PLAY")
-                }
-                OutlinedButton(onClick = onPause, enabled = playing, modifier = Modifier.weight(1f)) {
-                    Text("PAUSE")
-                }
-                OutlinedButton(onClick = onStop, enabled = loaded, modifier = Modifier.weight(1f)) {
-                    Text("STOP")
+        } else {
+            Column(
+                Modifier.fillMaxSize().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Text(title, color = accent, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                Text(
+                    if (playing) "LECTURE" else if (loaded) "PRÊT" else "VIDE",
+                    color = if (playing) Color(0xFF42D6C5) else Color.LightGray,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(fileName, color = Color.White, fontSize = 13.sp, maxLines = 2, minLines = 2)
+                Spacer(Modifier.weight(1f))
+                Button(onClick = onLoad, modifier = Modifier.fillMaxWidth()) { Text("CHARGER AUDIO") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(onClick = onPlay, enabled = loaded && !playing, modifier = Modifier.weight(1f)) { Text("PLAY") }
+                    OutlinedButton(onClick = onPause, enabled = playing, modifier = Modifier.weight(1f)) { Text("PAUSE") }
+                    OutlinedButton(onClick = onStop, enabled = loaded, modifier = Modifier.weight(1f)) { Text("STOP") }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactDeckAction(
+    label: String,
+    accent: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .height(30.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+            .background(if (enabled) accent.copy(alpha = 0.16f) else Color.DarkGray.copy(alpha = 0.45f))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (enabled) accent else Color.Gray, fontSize = 8.sp, fontWeight = FontWeight.Bold)
     }
 }
