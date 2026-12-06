@@ -1,6 +1,7 @@
 package com.dskilushang.bpmdskstudio
 
-import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -23,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.font.FontFamily
 import java.io.File
+import android.widget.Toast
 
 class MainActivity : ComponentActivity() {
     private var engineInitialized = false
@@ -70,13 +72,16 @@ class MainActivity : ComponentActivity() {
                         },
                         readJournal = { DiagnosticJournal.read() },
                         clearJournal = { DiagnosticJournal.clear() },
-                        shareJournal = {
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "BPM-DSK Studio Pro - Journal de diagnostic")
-                                putExtra(Intent.EXTRA_TEXT, DiagnosticJournal.read())
-                            }
-                            startActivity(Intent.createChooser(shareIntent, "Partager le journal de diagnostic"))
+                        copyJournal = {
+                            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(
+                                ClipData.newPlainText(
+                                    "BPM-DSK Studio Pro - Journal de diagnostic",
+                                    DiagnosticJournal.read()
+                                )
+                            )
+                            Toast.makeText(this, "Journal copié. Collez-le directement dans la conversation.", Toast.LENGTH_LONG).show()
+                            DiagnosticJournal.write("INFO", "Journal de diagnostic copié dans le presse-papiers.")
                         }
                     )
                 }
@@ -122,7 +127,7 @@ private fun DeckStudioScreen(
     copySelectedAudio: (Uri, Int) -> Pair<String, String>,
     readJournal: () -> String,
     clearJournal: () -> Unit,
-    shareJournal: () -> Unit
+    copyJournal: () -> Unit
 ) {
     var status by remember { mutableStateOf(initializationMessage) }
     var deckAName by remember { mutableStateOf("Aucun fichier chargé") }
@@ -323,7 +328,7 @@ private fun DeckStudioScreen(
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = shareJournal) { Text("PARTAGER") }
+                    TextButton(onClick = copyJournal) { Text("COPIER LE JOURNAL") }
                     TextButton(onClick = {
                         clearJournal()
                         journalContent = readJournal()
