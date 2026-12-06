@@ -1,11 +1,13 @@
 package com.dskilushang.bpmdskstudio
 
 import android.content.ClipData
+import android.content.Intent
 import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -112,14 +114,27 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (engineInitialized) {
-            DiagnosticJournal.write("INFO", "onStop : arrêt du moteur audio demandé.")
-            runCatching { AudioBridge.nativeShutdown() }
-                .onSuccess { DiagnosticJournal.write("INFO", "Arrêt du moteur audio terminé.") }
-                .onFailure { DiagnosticJournal.write("ERROR", "Erreur pendant l'arrêt : ${it.message}") }
-            engineInitialized = false
-        }
+        // Do not stop JUCE here: Android invokes onStop when the document
+        // picker opens and when the user briefly switches apps.
+        DiagnosticJournal.write("INFO", "onStop : interface en arrière-plan; moteur audio laissé au service de lecture.")
         super.onStop()
+    }
+
+    private fun startAudioPlaybackService() {
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, AudioPlaybackService::class.java).setAction(AudioPlaybackService.ACTION_START)
+        )
+        DiagnosticJournal.write("INFO", "Service Android mediaPlayback demandé.")
+    }
+
+    private fun stopAudioPlaybackServiceIfIdle() {
+        val deckAPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(0) }.getOrDefault(false)
+        val deckBPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(1) }.getOrDefault(false)
+        if (!deckAPlaying && !deckBPlaying) {
+            stopService(Intent(this, AudioPlaybackService::class.java).setAction(AudioPlaybackService.ACTION_STOP))
+            DiagnosticJournal.write("INFO", "Aucun Deck en lecture : arrêt du service mediaPlayback demandé.")
+        }
     }
 }
 
@@ -262,6 +277,7 @@ private fun DeckStudioScreen(
                         DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck A : ${error.ifBlank { "OK" }}")
                         if (error.isBlank()) {
                             deckAPlaying = true
+                            startAudioPlaybackService()
                             status = "Deck A en lecture."
                         } else status = "Deck A : $error"
                     },
@@ -269,12 +285,14 @@ private fun DeckStudioScreen(
                         AudioBridge.nativePauseDeck(0)
                         DiagnosticJournal.write("INFO", "PAUSE Deck A.")
                         deckAPlaying = false
+                        stopAudioPlaybackServiceIfIdle()
                         status = "Deck A en pause."
                     },
                     onStop = {
                         AudioBridge.nativeStopDeck(0)
                         DiagnosticJournal.write("INFO", "STOP Deck A.")
                         deckAPlaying = false
+                        stopAudioPlaybackServiceIfIdle()
                         status = "Deck A arrêté."
                     }
                 )
@@ -295,6 +313,7 @@ private fun DeckStudioScreen(
                         DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck B : ${error.ifBlank { "OK" }}")
                         if (error.isBlank()) {
                             deckBPlaying = true
+                            startAudioPlaybackService()
                             status = "Deck B en lecture."
                         } else status = "Deck B : $error"
                     },
@@ -302,12 +321,14 @@ private fun DeckStudioScreen(
                         AudioBridge.nativePauseDeck(1)
                         DiagnosticJournal.write("INFO", "PAUSE Deck B.")
                         deckBPlaying = false
+                        stopAudioPlaybackServiceIfIdle()
                         status = "Deck B en pause."
                     },
                     onStop = {
                         AudioBridge.nativeStopDeck(1)
                         DiagnosticJournal.write("INFO", "STOP Deck B.")
                         deckBPlaying = false
+                        stopAudioPlaybackServiceIfIdle()
                         status = "Deck B arrêté."
                     }
                 )
