@@ -8,7 +8,7 @@ import java.util.Locale
 
 /**
  * Persistent, app-private diagnostic journal.
- * The file is available from the in-app Journal screen and can be shared as text.
+ * Reports are displayed in-app and copied directly to the device clipboard as text.
  */
 object DiagnosticJournal {
     private const val MAX_BYTES = 512 * 1024L
