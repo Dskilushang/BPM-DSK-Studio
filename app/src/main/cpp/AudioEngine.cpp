@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <android/log.h>
 
 // Android output startup is validated in CI before a device-side audio test.
 
@@ -24,7 +25,9 @@ void AudioEngine::initialise() {
 
     // Initialization is not complete until Android's actual output device is open.
     // This also reopens the device after an Activity stop/shutdown cycle.
+    __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "JUCE formats registered; opening Android output.");
     ensureAudioOutput();
+    __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "Audio engine initialized.");
 }
 
 juce::AudioTransportSource& AudioEngine::transportFor(int deckIndex) {
@@ -49,11 +52,12 @@ void AudioEngine::ensureAudioOutput() {
         throw std::runtime_error(error.toStdString());
     }
 
-    const auto* outputDevice = deviceManager->getCurrentAudioDevice();
+    auto* outputDevice = deviceManager->getCurrentAudioDevice();
     const auto outputRate = outputDevice != nullptr
         ? outputDevice->getCurrentSampleRate()
         : 44100.0;
     activeSampleRate = outputRate > 0.0 ? outputRate : 44100.0;
+    __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "Android output opened: %s, %.0f Hz.", outputDevice != nullptr ? outputDevice->getName().toRawUTF8() : "unknown", activeSampleRate);
     testTonePhase = 0.0;
     testToneSamplesRemaining.store(
         static_cast<int>(activeSampleRate * 0.75),
@@ -165,6 +169,7 @@ void AudioEngine::shutdown() {
         deviceManager->closeAudioDevice();
     }
     audioRunning.store(false, std::memory_order_release);
+    __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "Audio engine shutdown complete.");
 }
 
 void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) {
