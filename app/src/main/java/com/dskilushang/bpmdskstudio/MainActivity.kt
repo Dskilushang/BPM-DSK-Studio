@@ -149,9 +149,11 @@ private fun DeckStudioScreen(
         Button(
             onClick = {
                 val (version, message) = onInitializeEngine()
-                if (message.isNotBlank()) status = message
-                if (version.startsWith("Échec")) status = version
-                else if (version.isNotBlank()) status = version
+                status = when {
+                    version.startsWith("Échec") -> version
+                    message.isNotBlank() -> message
+                    else -> version
+                }
             },
             modifier = Modifier.fillMaxWidth()
         ) {
