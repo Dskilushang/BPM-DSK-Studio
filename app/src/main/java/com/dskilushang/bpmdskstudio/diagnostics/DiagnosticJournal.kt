@@ -13,9 +13,18 @@ import java.util.Locale
 object DiagnosticJournal {
     private const val MAX_BYTES = 512 * 1024L
     private var journalFile: File? = null
+    private var uncaughtHandlerInstalled = false
 
     @Synchronized
     fun initialize(context: Context) {
+        if (!uncaughtHandlerInstalled) {
+            val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+                write("FATAL", "Exception non interceptée sur ${thread.name}: ${error.stackTraceToString()}")
+                previousHandler?.uncaughtException(thread, error)
+            }
+            uncaughtHandlerInstalled = true
+        }
         val directory = File(context.applicationContext.filesDir, "diagnostics")
         if (!directory.exists()) directory.mkdirs()
         journalFile = File(directory, "bpm-dsk-studio.log")
