@@ -296,7 +296,7 @@ private fun DeckStudioScreen(
                         AudioBridge.nativeStopDeck(0)
                         DiagnosticJournal.write("INFO", "STOP Deck A.")
                         deckAPlaying = false
-                        stopAudioPlaybackServiceIfIdle()
+                        onStopPlaybackServiceIfIdle()
                         status = "Deck A arrêté."
                     }
                 )
@@ -317,7 +317,7 @@ private fun DeckStudioScreen(
                         DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck B : ${error.ifBlank { "OK" }}")
                         if (error.isBlank()) {
                             deckBPlaying = true
-                            startAudioPlaybackService()
+                            onStartPlaybackService()
                             status = "Deck B en lecture."
                         } else status = "Deck B : $error"
                     },
@@ -325,14 +325,14 @@ private fun DeckStudioScreen(
                         AudioBridge.nativePauseDeck(1)
                         DiagnosticJournal.write("INFO", "PAUSE Deck B.")
                         deckBPlaying = false
-                        stopAudioPlaybackServiceIfIdle()
+                        onStopPlaybackServiceIfIdle()
                         status = "Deck B en pause."
                     },
                     onStop = {
                         AudioBridge.nativeStopDeck(1)
                         DiagnosticJournal.write("INFO", "STOP Deck B.")
                         deckBPlaying = false
-                        stopAudioPlaybackServiceIfIdle()
+                        onStopPlaybackServiceIfIdle()
                         status = "Deck B arrêté."
                     }
                 )
