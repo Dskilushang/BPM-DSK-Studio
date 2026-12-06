@@ -4,6 +4,8 @@
 #include <cmath>
 #include <stdexcept>
 
+// Android output startup is validated in CI before a device-side audio test.
+
 AudioEngine::~AudioEngine() {
     shutdown();
     readAheadThread.stopThread(2000);
