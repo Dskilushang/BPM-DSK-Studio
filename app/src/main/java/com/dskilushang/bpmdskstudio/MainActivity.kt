@@ -18,6 +18,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dskilushang.bpmdskstudio.audio.AudioBridge
+import com.dskilushang.bpmdskstudio.diagnostics.DiagnosticJournal
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontFamily
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -25,6 +29,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiagnosticJournal.initialize(this)
+        DiagnosticJournal.write("INFO", "MainActivity onCreate.")
 
         // Keep native JUCE/JNI initialization out of Activity startup.
         // The UI must be able to render independently of the audio engine.
@@ -45,16 +51,32 @@ class MainActivity : ComponentActivity() {
                         engineVersion = engineVersion,
                         initializationMessage = initializationMessage,
                         onInitializeEngine = {
+                            DiagnosticJournal.write("INFO", "Action utilisateur : initialiser le moteur audio.")
                             runCatching {
                                 val message = AudioBridge.initializeEngine(this)
-                                engineInitialized = true
-                                AudioBridge.nativeGetEngineVersion() to message
+                                val running = AudioBridge.nativeIsAudioRunning()
+                                engineInitialized = running
+                                DiagnosticJournal.write(if (running) "INFO" else "ERROR", "État moteur audio=${running}; résultat=${message}")
+                                val version = if (running) AudioBridge.nativeGetEngineVersion() else "Échec : sortie audio non démarrée."
+                                version to message
                             }.getOrElse {
+                                DiagnosticJournal.write("ERROR", "Échec initialisation : ${it.javaClass.name}: ${it.message}; ${it.stackTraceToString()}")
                                 "Échec JUCE/JNI : ${it.javaClass.simpleName}: ${it.message.orEmpty()}" to ""
                             }
                         },
                         copySelectedAudio = { uri, deck ->
+                            DiagnosticJournal.write("INFO", "Copie du fichier sélectionné pour Deck ${if (deck == 0) "A" else "B"}.")
                             copyAudioToCache(uri, deck)
+                        },
+                        readJournal = { DiagnosticJournal.read() },
+                        clearJournal = { DiagnosticJournal.clear() },
+                        shareJournal = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "BPM-DSK Studio Pro - Journal de diagnostic")
+                                putExtra(Intent.EXTRA_TEXT, DiagnosticJournal.read())
+                            }
+                            startActivity(Intent.createChooser(shareIntent, "Partager le journal de diagnostic"))
                         }
                     )
                 }
@@ -76,12 +98,16 @@ class MainActivity : ComponentActivity() {
             requireNotNull(input) { "Impossible d'ouvrir le fichier sélectionné." }
             target.outputStream().use { output -> input.copyTo(output) }
         }
+        DiagnosticJournal.write("INFO", "Fichier copié : ${displayName}; taille=${target.length()} octets.")
         return target.absolutePath to displayName
     }
 
     override fun onStop() {
         if (engineInitialized) {
+            DiagnosticJournal.write("INFO", "onStop : arrêt du moteur audio demandé.")
             runCatching { AudioBridge.nativeShutdown() }
+                .onSuccess { DiagnosticJournal.write("INFO", "Arrêt du moteur audio terminé.") }
+                .onFailure { DiagnosticJournal.write("ERROR", "Erreur pendant l'arrêt : ${it.message}") }
             engineInitialized = false
         }
         super.onStop()
@@ -93,7 +119,10 @@ private fun DeckStudioScreen(
     engineVersion: String,
     initializationMessage: String,
     onInitializeEngine: () -> Pair<String, String>,
-    copySelectedAudio: (Uri, Int) -> Pair<String, String>
+    copySelectedAudio: (Uri, Int) -> Pair<String, String>,
+    readJournal: () -> String,
+    clearJournal: () -> Unit,
+    shareJournal: () -> Unit
 ) {
     var status by remember { mutableStateOf(initializationMessage) }
     var deckAName by remember { mutableStateOf("Aucun fichier chargé") }
@@ -104,14 +133,19 @@ private fun DeckStudioScreen(
     var deckBPlaying by remember { mutableStateOf(false) }
     var crossfader by remember { mutableFloatStateOf(0.5f) }
     var selectingDeck by remember { mutableIntStateOf(0) }
+    var engineReady by remember { mutableStateOf(false) }
+    var showJournal by remember { mutableStateOf(false) }
+    var journalContent by remember { mutableStateOf("") }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck ${if (selectingDeck == 0) "A" else "B"}.")
             runCatching {
                 val (path, name) = copySelectedAudio(uri, selectingDeck)
                 val error = AudioBridge.nativeLoadDeck(selectingDeck, path)
+                DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck(${selectingDeck}) : ${error.ifBlank { "OK" }}")
                 if (error.isNotBlank()) error("Deck ${if (selectingDeck == 0) "A" else "B"} : $error")
                 if (selectingDeck == 0) {
                     deckAName = name
@@ -124,6 +158,7 @@ private fun DeckStudioScreen(
                 }
                 status = "Fichier chargé dans le Deck ${if (selectingDeck == 0) "A" else "B"}."
             }.onFailure {
+                DiagnosticJournal.write("ERROR", "Échec chargement Deck : ${it.javaClass.name}: ${it.message}; ${it.stackTraceToString()}")
                 status = "Erreur de chargement : ${it.message.orEmpty()}"
             }
         }
@@ -149,6 +184,7 @@ private fun DeckStudioScreen(
         Button(
             onClick = {
                 val (version, message) = onInitializeEngine()
+                engineReady = !version.startsWith("Échec") && message.startsWith("Moteur audio prêt")
                 status = when {
                     version.startsWith("Échec") -> version
                     message.isNotBlank() -> message
@@ -158,6 +194,15 @@ private fun DeckStudioScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("INITIALISER LE MOTEUR AUDIO")
+        }
+        OutlinedButton(
+            onClick = {
+                journalContent = readJournal()
+                showJournal = true
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("JOURNAL DES LOGS")
         }
 
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -174,6 +219,7 @@ private fun DeckStudioScreen(
                 },
                 onPlay = {
                     val error = AudioBridge.nativePlayDeck(0)
+                    DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck A : ${error.ifBlank { "OK" }}")
                     if (error.isBlank()) {
                         deckAPlaying = true
                         status = "Deck A en lecture."
@@ -181,11 +227,13 @@ private fun DeckStudioScreen(
                 },
                 onPause = {
                     AudioBridge.nativePauseDeck(0)
+                    DiagnosticJournal.write("INFO", "PAUSE Deck A.")
                     deckAPlaying = false
                     status = "Deck A en pause."
                 },
                 onStop = {
                     AudioBridge.nativeStopDeck(0)
+                    DiagnosticJournal.write("INFO", "STOP Deck A.")
                     deckAPlaying = false
                     status = "Deck A arrêté."
                 }
@@ -203,6 +251,7 @@ private fun DeckStudioScreen(
                 },
                 onPlay = {
                     val error = AudioBridge.nativePlayDeck(1)
+                    DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck B : ${error.ifBlank { "OK" }}")
                     if (error.isBlank()) {
                         deckBPlaying = true
                         status = "Deck B en lecture."
@@ -210,11 +259,13 @@ private fun DeckStudioScreen(
                 },
                 onPause = {
                     AudioBridge.nativePauseDeck(1)
+                    DiagnosticJournal.write("INFO", "PAUSE Deck B.")
                     deckBPlaying = false
                     status = "Deck B en pause."
                 },
                 onStop = {
                     AudioBridge.nativeStopDeck(1)
+                    DiagnosticJournal.write("INFO", "STOP Deck B.")
                     deckBPlaying = false
                     status = "Deck B arrêté."
                 }
@@ -234,7 +285,12 @@ private fun DeckStudioScreen(
                     value = crossfader,
                     onValueChange = {
                         crossfader = it
-                        AudioBridge.nativeSetCrossfader(it)
+                        if (engineReady) {
+                            AudioBridge.nativeSetCrossfader(it)
+                            DiagnosticJournal.write("DEBUG", "Crossfader=${it}")
+                        } else {
+                            DiagnosticJournal.write("WARN", "Crossfader ignoré : moteur non initialisé.")
+                        }
                     },
                     colors = SliderDefaults.colors(
                         thumbColor = Color(0xFFFFC247),
@@ -245,6 +301,37 @@ private fun DeckStudioScreen(
             }
         }
         Text(status, color = Color.LightGray, fontSize = 12.sp, maxLines = 2)
+    }
+
+    if (showJournal) {
+        AlertDialog(
+            onDismissRequest = { showJournal = false },
+            title = { Text("JOURNAL DES LOGS") },
+            text = {
+                Text(
+                    journalContent.ifBlank { "Aucun événement enregistré." },
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    color = Color(0xFFD5E1E8),
+                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showJournal = false }) { Text("FERMER") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = shareJournal) { Text("PARTAGER") }
+                    TextButton(onClick = {
+                        clearJournal()
+                        journalContent = readJournal()
+                    }) { Text("EFFACER") }
+                }
+            },
+            containerColor = Color(0xFF1A2029),
+            titleContentColor = Color(0xFFFFC247),
+            textContentColor = Color.White
+        )
     }
 }
 
