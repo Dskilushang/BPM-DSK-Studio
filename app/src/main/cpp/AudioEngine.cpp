@@ -10,13 +10,18 @@ AudioEngine::~AudioEngine() {
 
 void AudioEngine::initialise() {
     std::lock_guard<std::mutex> lock(lifecycleMutex);
-    if (juceInitialised.load(std::memory_order_acquire)) {
-        return;
+
+    if (!juceInitialised.load(std::memory_order_acquire)) {
+        formatManager.registerBasicFormats();
+        if (!readAheadThread.isThreadRunning()) {
+            readAheadThread.startThread();
+        }
+        juceInitialised.store(true, std::memory_order_release);
     }
 
-    formatManager.registerBasicFormats();
-    readAheadThread.startThread();
-    juceInitialised.store(true, std::memory_order_release);
+    // Initialization is not complete until Android's actual output device is open.
+    // This also reopens the device after an Activity stop/shutdown cycle.
+    ensureAudioOutput();
 }
 
 juce::AudioTransportSource& AudioEngine::transportFor(int deckIndex) {
@@ -40,6 +45,17 @@ void AudioEngine::ensureAudioOutput() {
     if (error.isNotEmpty()) {
         throw std::runtime_error(error.toStdString());
     }
+
+    const auto* outputDevice = deviceManager->getCurrentAudioDevice();
+    const auto outputRate = outputDevice != nullptr
+        ? outputDevice->getCurrentSampleRate()
+        : 44100.0;
+    activeSampleRate = outputRate > 0.0 ? outputRate : 44100.0;
+    testTonePhase = 0.0;
+    testToneSamplesRemaining.store(
+        static_cast<int>(activeSampleRate * 0.75),
+        std::memory_order_release
+    );
 
     sourcePlayer.setSource(this);
     deviceManager->addAudioCallback(&sourcePlayer);
@@ -198,6 +214,25 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
         for (int sample = 0; sample < info.numSamples; ++sample) {
             destination[sample] = a[sample] * gainA + b[sample] * gainB;
         }
+    }
+
+    // Emit a short, low-level 440 Hz confirmation tone after startup.
+    auto remaining = testToneSamplesRemaining.load(std::memory_order_relaxed);
+    const auto toneSamples = std::min(remaining, info.numSamples);
+    constexpr double twoPi = juce::MathConstants<double>::twoPi;
+    constexpr float toneGain = 0.125F; // approximately -18 dBFS
+    for (int sample = 0; sample < toneSamples; ++sample) {
+        const auto value = static_cast<float>(std::sin(testTonePhase) * toneGain);
+        for (int channel = 0; channel < outputChannels; ++channel) {
+            output->addSample(channel, info.startSample + sample, value);
+        }
+        testTonePhase += twoPi * 440.0 / activeSampleRate;
+        if (testTonePhase >= twoPi) {
+            testTonePhase -= twoPi;
+        }
+    }
+    if (toneSamples > 0) {
+        testToneSamplesRemaining.store(remaining - toneSamples, std::memory_order_relaxed);
     }
 }
 
