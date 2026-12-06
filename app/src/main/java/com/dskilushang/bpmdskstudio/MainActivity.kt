@@ -141,9 +141,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopAudioPlaybackServiceIfIdle() {
-        val deckAPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(0) }.getOrDefault(false)
-        val deckBPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(1) }.getOrDefault(false)
-        if (!deckAPlaying && !deckBPlaying) {
+        val deckALoaded = runCatching { AudioBridge.nativeIsDeckLoaded(0) }.getOrDefault(false)
+        val deckBLoaded = runCatching { AudioBridge.nativeIsDeckLoaded(1) }.getOrDefault(false)
+        if (!deckALoaded && !deckBLoaded) {
             stopService(Intent(this, AudioPlaybackService::class.java).setAction(AudioPlaybackService.ACTION_STOP))
             DiagnosticJournal.write("INFO", "Aucun Deck en lecture : arrêt du service mediaPlayback demandé.")
         }
@@ -182,10 +182,12 @@ private fun DeckStudioScreen(
     LaunchedEffect(deckAPlaying, deckBPlaying, deckALoaded, deckBLoaded) {
         while (deckAPlaying || deckBPlaying) {
             if (deckALoaded) {
+                deckAPlaying = AudioBridge.nativeIsDeckPlaying(0)
                 deckAPosition = AudioBridge.nativeGetDeckPositionSeconds(0).toFloat().coerceAtLeast(0f)
                 deckADuration = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
             }
             if (deckBLoaded) {
+                deckBPlaying = AudioBridge.nativeIsDeckPlaying(1)
                 deckBPosition = AudioBridge.nativeGetDeckPositionSeconds(1).toFloat().coerceAtLeast(0f)
                 deckBDuration = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
             }
