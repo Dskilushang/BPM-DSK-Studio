@@ -150,12 +150,12 @@ private fun DeckStudioScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck \${if (selectingDeck == 0) "A" else "B"}.")
+            DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck ${if (selectingDeck == 0) "A" else "B"}.")
             runCatching {
                 val (path, name) = copySelectedAudio(uri, selectingDeck)
                 val error = AudioBridge.nativeLoadDeck(selectingDeck, path)
-                DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck(\${selectingDeck}) : \${error.ifBlank { "OK" }}")
-                if (error.isNotBlank()) error("Deck \${if (selectingDeck == 0) "A" else "B"} : $error")
+                DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck(${selectingDeck}) : ${error.ifBlank { "OK" }}")
+                if (error.isNotBlank()) error("Deck ${if (selectingDeck == 0) "A" else "B"} : $error")
                 if (selectingDeck == 0) {
                     deckAName = name
                     deckALoaded = true
@@ -165,10 +165,10 @@ private fun DeckStudioScreen(
                     deckBLoaded = true
                     deckBPlaying = false
                 }
-                status = "Fichier chargé dans le Deck \${if (selectingDeck == 0) "A" else "B"}."
+                status = "Fichier chargé dans le Deck ${if (selectingDeck == 0) "A" else "B"}."
             }.onFailure {
-                DiagnosticJournal.write("ERROR", "Échec chargement Deck : \${it.javaClass.name}: \${it.message}; \${it.stackTraceToString()}")
-                status = "Erreur de chargement : \${it.message.orEmpty()}"
+                DiagnosticJournal.write("ERROR", "Échec chargement Deck : ${it.javaClass.name}: ${it.message}; ${it.stackTraceToString()}")
+                status = "Erreur de chargement : ${it.message.orEmpty()}"
             }
         }
     }
@@ -259,7 +259,7 @@ private fun DeckStudioScreen(
                     },
                     onPlay = {
                         val error = AudioBridge.nativePlayDeck(0)
-                        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck A : \${error.ifBlank { "OK" }}")
+                        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck A : ${error.ifBlank { "OK" }}")
                         if (error.isBlank()) {
                             deckAPlaying = true
                             status = "Deck A en lecture."
@@ -292,7 +292,7 @@ private fun DeckStudioScreen(
                     },
                     onPlay = {
                         val error = AudioBridge.nativePlayDeck(1)
-                        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck B : \${error.ifBlank { "OK" }}")
+                        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck B : ${error.ifBlank { "OK" }}")
                         if (error.isBlank()) {
                             deckBPlaying = true
                             status = "Deck B en lecture."
