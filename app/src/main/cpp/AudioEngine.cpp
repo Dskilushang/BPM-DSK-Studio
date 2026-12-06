@@ -1,6 +1,7 @@
 #include "AudioEngine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 AudioEngine::~AudioEngine() {
