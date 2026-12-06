@@ -165,7 +165,7 @@ class AudioPlaybackService : Service() {
             .setContentText("BPM-DSK Studio Pro · Deck ${if (activeDeck == 0) "A" else "B"}")
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setOngoing(playing)
+            .setOngoing(true)
             .setContentIntent(mediaSession?.sessionActivity)
             .addAction(Notification.Action.Builder(toggleIcon, toggleTitle, mediaActionIntent(ACTION_MEDIA_PLAY_PAUSE, 1)).build())
             .addAction(Notification.Action.Builder(android.R.drawable.ic_media_stop, "Arrêter", mediaActionIntent(ACTION_MEDIA_STOP, 2)).build())
