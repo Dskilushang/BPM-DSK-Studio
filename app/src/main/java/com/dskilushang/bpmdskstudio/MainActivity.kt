@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.font.FontFamily
 import java.io.File
 import android.widget.Toast
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var engineInitialized = false
@@ -159,11 +160,29 @@ private fun DeckStudioScreen(
     var deckBLoaded by remember { mutableStateOf(false) }
     var deckAPlaying by remember { mutableStateOf(false) }
     var deckBPlaying by remember { mutableStateOf(false) }
+    var deckAPosition by remember { mutableFloatStateOf(0f) }
+    var deckBPosition by remember { mutableFloatStateOf(0f) }
+    var deckADuration by remember { mutableFloatStateOf(0f) }
+    var deckBDuration by remember { mutableFloatStateOf(0f) }
     var crossfader by remember { mutableFloatStateOf(0.5f) }
     var selectingDeck by remember { mutableIntStateOf(0) }
     var engineReady by remember { mutableStateOf(false) }
     var showJournal by remember { mutableStateOf(false) }
     var journalContent by remember { mutableStateOf("") }
+
+    LaunchedEffect(deckAPlaying, deckBPlaying, deckALoaded, deckBLoaded) {
+        while (deckAPlaying || deckBPlaying) {
+            if (deckALoaded) {
+                deckAPosition = AudioBridge.nativeGetDeckPositionSeconds(0).toFloat().coerceAtLeast(0f)
+                deckADuration = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
+            }
+            if (deckBLoaded) {
+                deckBPosition = AudioBridge.nativeGetDeckPositionSeconds(1).toFloat().coerceAtLeast(0f)
+                deckBDuration = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
+            }
+            delay(250)
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -179,10 +198,14 @@ private fun DeckStudioScreen(
                     deckAName = name
                     deckALoaded = true
                     deckAPlaying = false
+                    deckAPosition = 0f
+                    deckADuration = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
                 } else {
                     deckBName = name
                     deckBLoaded = true
                     deckBPlaying = false
+                    deckBPosition = 0f
+                    deckBDuration = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
                 }
                 status = "Fichier chargé dans le Deck ${if (selectingDeck == 0) "A" else "B"}."
             }.onFailure {
@@ -270,6 +293,9 @@ private fun DeckStudioScreen(
                     fileName = deckAName,
                     loaded = deckALoaded,
                     playing = deckAPlaying,
+                    positionSeconds = deckAPosition,
+                    durationSeconds = deckADuration,
+                    onSeek = { value -> AudioBridge.nativeSeekDeck(0, value.toDouble()); deckAPosition = value },
                     accent = Color(0xFFFFC247),
                     compact = compact,
                     onLoad = {
@@ -306,6 +332,9 @@ private fun DeckStudioScreen(
                     fileName = deckBName,
                     loaded = deckBLoaded,
                     playing = deckBPlaying,
+                    positionSeconds = deckBPosition,
+                    durationSeconds = deckBDuration,
+                    onSeek = { value -> AudioBridge.nativeSeekDeck(1, value.toDouble()); deckBPosition = value },
                     accent = Color(0xFF42D6C5),
                     compact = compact,
                     onLoad = {
@@ -434,6 +463,9 @@ private fun DeckPanel(
     fileName: String,
     loaded: Boolean,
     playing: Boolean,
+    positionSeconds: Float,
+    durationSeconds: Float,
+    onSeek: (Float) -> Unit,
     accent: Color,
     compact: Boolean,
     onLoad: () -> Unit,
@@ -466,6 +498,11 @@ private fun DeckPanel(
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatDeckTime(positionSeconds), color = Color.LightGray, fontSize = 8.sp)
+                    Text(formatDeckTime(durationSeconds), color = Color.LightGray, fontSize = 8.sp)
+                }
+                Slider(value = positionSeconds.coerceIn(0f, durationSeconds.coerceAtLeast(0.01f)), onValueChange = onSeek, valueRange = 0f..durationSeconds.coerceAtLeast(0.01f), enabled = loaded && durationSeconds > 0f, modifier = Modifier.height(20.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     CompactDeckAction("LOAD", accent, true, onLoad, Modifier.weight(1f))
                     CompactDeckAction("PLAY", accent, loaded && !playing, onPlay, Modifier.weight(1f))
@@ -486,6 +523,11 @@ private fun DeckPanel(
                     fontWeight = FontWeight.Bold
                 )
                 Text(fileName, color = Color.White, fontSize = 13.sp, maxLines = 2, minLines = 2)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatDeckTime(positionSeconds), color = Color.LightGray, fontSize = 11.sp)
+                    Text(formatDeckTime(durationSeconds), color = Color.LightGray, fontSize = 11.sp)
+                }
+                Slider(value = positionSeconds.coerceIn(0f, durationSeconds.coerceAtLeast(0.01f)), onValueChange = onSeek, valueRange = 0f..durationSeconds.coerceAtLeast(0.01f), enabled = loaded && durationSeconds > 0f)
                 Spacer(Modifier.weight(1f))
                 Button(onClick = onLoad, modifier = Modifier.fillMaxWidth()) { Text("CHARGER AUDIO") }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -516,4 +558,10 @@ private fun CompactDeckAction(
     ) {
         Text(label, color = if (enabled) accent else Color.Gray, fontSize = 8.sp, fontWeight = FontWeight.Bold)
     }
+}
+
+
+private fun formatDeckTime(seconds: Float): String {
+    val total = seconds.toInt().coerceAtLeast(0)
+    return "%02d:%02d".format(total / 60, total % 60)
 }
