@@ -1,10 +1,13 @@
 package com.dskilushang.bpmdskstudio
 
+import android.Manifest
 import android.content.ClipData
 import android.content.Intent
 import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.content.pm.PackageManager
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
@@ -40,6 +43,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         DiagnosticJournal.initialize(this)
         DiagnosticJournal.write("INFO", "MainActivity onCreate.")
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4202)
+        }
 
         // Keep native JUCE/JNI initialization out of Activity startup.
         // The UI must be able to render independently of the audio engine.
@@ -59,7 +65,7 @@ class MainActivity : ComponentActivity() {
                     DeckStudioScreen(
                         engineVersion = engineVersion,
                         initializationMessage = initializationMessage,
-                        onStartPlaybackService = { startAudioPlaybackService() },
+                        onStartPlaybackService = { deck, title -> startAudioPlaybackService(deck, title) },
                         onStopPlaybackServiceIfIdle = { stopAudioPlaybackServiceIfIdle() },
                         onInitializeEngine = {
                             DiagnosticJournal.write("INFO", "Action utilisateur : initialiser le moteur audio.")
@@ -123,10 +129,13 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    private fun startAudioPlaybackService() {
+    private fun startAudioPlaybackService(deckIndex: Int, trackTitle: String) {
         ContextCompat.startForegroundService(
             this,
-            Intent(this, AudioPlaybackService::class.java).setAction(AudioPlaybackService.ACTION_START)
+            Intent(this, AudioPlaybackService::class.java)
+                .setAction(AudioPlaybackService.ACTION_START)
+                .putExtra(AudioPlaybackService.EXTRA_DECK_INDEX, deckIndex)
+                .putExtra(AudioPlaybackService.EXTRA_TRACK_TITLE, trackTitle)
         )
         DiagnosticJournal.write("INFO", "Service Android mediaPlayback demandé.")
     }
@@ -145,7 +154,7 @@ class MainActivity : ComponentActivity() {
 private fun DeckStudioScreen(
     engineVersion: String,
     initializationMessage: String,
-    onStartPlaybackService: () -> Unit,
+    onStartPlaybackService: (Int, String) -> Unit,
     onStopPlaybackServiceIfIdle: () -> Unit,
     onInitializeEngine: () -> Pair<String, String>,
     copySelectedAudio: (Uri, Int) -> Pair<String, String>,
@@ -307,7 +316,7 @@ private fun DeckStudioScreen(
                         DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck A : ${error.ifBlank { "OK" }}")
                         if (error.isBlank()) {
                             deckAPlaying = true
-                            onStartPlaybackService()
+                            onStartPlaybackService(0, deckAName)
                             status = "Deck A en lecture."
                         } else status = "Deck A : $error"
                     },
@@ -346,7 +355,7 @@ private fun DeckStudioScreen(
                         DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck B : ${error.ifBlank { "OK" }}")
                         if (error.isBlank()) {
                             deckBPlaying = true
-                            onStartPlaybackService()
+                            onStartPlaybackService(1, deckBName)
                             status = "Deck B en lecture."
                         } else status = "Deck B : $error"
                     },
