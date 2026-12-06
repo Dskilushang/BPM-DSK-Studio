@@ -22,6 +22,7 @@ import com.dskilushang.bpmdskstudio.diagnostics.DiagnosticJournal
  */
 class AudioPlaybackService : Service() {
     private var mediaSession: MediaSession? = null
+    private var sessionActivityIntent: PendingIntent? = null
     private var activeDeck = 0
     private var activeTitle = "BPM-DSK Studio Pro"
     private val handler = Handler(Looper.getMainLooper())
@@ -93,6 +94,7 @@ class AudioPlaybackService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             session.setSessionActivity(contentIntent)
+            sessionActivityIntent = contentIntent
         }
         mediaSession = session
         publishMetadata()
@@ -166,9 +168,9 @@ class AudioPlaybackService : Service() {
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
-            .setContentIntent(mediaSession?.sessionActivity)
+            .setContentIntent(sessionActivityIntent)
             .addAction(Notification.Action.Builder(toggleIcon, toggleTitle, mediaActionIntent(ACTION_MEDIA_PLAY_PAUSE, 1)).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_stop, "Arrêter", mediaActionIntent(ACTION_MEDIA_STOP, 2)).build())
+            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Arrêter", mediaActionIntent(ACTION_MEDIA_STOP, 2)).build())
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(mediaSession?.sessionToken)
