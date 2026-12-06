@@ -22,6 +22,9 @@ public:
     void stopDeck(int deckIndex);
     void setCrossfader(float value) noexcept;
     bool isDeckLoaded(int deckIndex) const noexcept;
+    double getDeckPositionSeconds(int deckIndex) const noexcept;
+    double getDeckDurationSeconds(int deckIndex) const noexcept;
+    void seekDeck(int deckIndex, double positionSeconds);
     bool isDeckPlaying(int deckIndex) const noexcept;
     bool isAudioRunning() const noexcept;
     void shutdown();
