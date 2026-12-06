@@ -181,28 +181,30 @@ private fun DeckStudioScreen(
         }
 
         Text(engineVersion, color = Color.LightGray, fontSize = 11.sp)
-        Button(
-            onClick = {
-                val (version, message) = onInitializeEngine()
-                engineReady = !version.startsWith("Échec") && message.startsWith("Moteur audio prêt")
-                status = when {
-                    version.startsWith("Échec") -> version
-                    message.isNotBlank() -> message
-                    else -> version
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("INITIALISER LE MOTEUR AUDIO")
-        }
-        OutlinedButton(
-            onClick = {
-                journalContent = readJournal()
-                showJournal = true
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("JOURNAL DES LOGS")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    val (version, message) = onInitializeEngine()
+                    engineReady = !version.startsWith("Échec") && message.startsWith("Moteur audio prêt")
+                    status = when {
+                        version.startsWith("Échec") -> version
+                        message.isNotBlank() -> message
+                        else -> version
+                    }
+                },
+                modifier = Modifier.weight(1.4f)
+            ) {
+                Text("INITIALISER")
+            }
+            OutlinedButton(
+                onClick = {
+                    journalContent = readJournal()
+                    showJournal = true
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("JOURNAL LOGS")
+            }
         }
 
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
