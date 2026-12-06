@@ -76,6 +76,24 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetCrossfader(
     getAudioEngine().setCrossfader(value);
 }
 
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckPositionSeconds(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckPositionSeconds(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckDurationSeconds(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckDurationSeconds(deckIndex);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSeekDeck(
+    JNIEnv*, jobject, jint deckIndex, jdouble positionSeconds) {
+    getAudioEngine().seekDeck(deckIndex, positionSeconds);
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsDeckLoaded(
     JNIEnv*, jobject, jint deckIndex) {
