@@ -3,6 +3,7 @@
 #include "AudioEngine.h"
 
 #include <exception>
+#include <android/log.h>
 #include <string>
 
 namespace {
@@ -25,11 +26,17 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeInitialize(
     JNIEnv* env, jobject) {
     // Android JUCE/JNI setup is completed by com.rmsl.juce.Java.initialiseJUCE
     // before this method is called. Only now may JUCE objects be constructed.
+    __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "JNI nativeInitialize entered.");
     try {
         getAudioEngine().initialise();
+        __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "JNI nativeInitialize succeeded.");
         return toJavaString(env, "Moteur audio prêt · sortie Android ouverte · test 440 Hz émis.");
     } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_ERROR, "BPMDSK-Audio", "Audio initialization failed: %s", error.what());
         return toJavaString(env, std::string("Sortie audio indisponible : ") + error.what());
+    } catch (...) {
+        __android_log_print(ANDROID_LOG_ERROR, "BPMDSK-Audio", "Audio initialization failed with unknown native exception.");
+        return toJavaString(env, "Sortie audio indisponible : erreur native inconnue.");
     }
 }
 
@@ -90,5 +97,6 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsAudioRunning(
 extern "C" JNIEXPORT void JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeShutdown(
     JNIEnv*, jobject) {
+    __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "JNI shutdown requested.");
     getAudioEngine().shutdown();
 }
