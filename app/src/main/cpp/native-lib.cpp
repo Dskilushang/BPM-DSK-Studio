@@ -2,6 +2,7 @@
 
 #include "AudioEngine.h"
 
+#include <exception>
 #include <string>
 
 namespace {
