@@ -42,6 +42,9 @@ object AudioBridge {
     external fun nativePauseDeck(deckIndex: Int)
     external fun nativeStopDeck(deckIndex: Int)
     external fun nativeSetCrossfader(value: Float)
+    external fun nativeGetDeckPositionSeconds(deckIndex: Int): Double
+    external fun nativeGetDeckDurationSeconds(deckIndex: Int): Double
+    external fun nativeSeekDeck(deckIndex: Int, positionSeconds: Double)
     external fun nativeIsDeckLoaded(deckIndex: Int): Boolean
     external fun nativeIsDeckPlaying(deckIndex: Int): Boolean
     external fun nativeIsAudioRunning(): Boolean
