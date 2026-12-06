@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101319">
+<title>BPM-DSK Studio Pro — Browser Preview</title>
+<style>
+:root{color-scheme:dark;--bg:#101319;--panel:#1a2029;--panel2:#202936;--line:#303b49;--amber:#ffc247;--cyan:#42d6c5;--muted:#9ba8b6;--white:#f3f6f8}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#1b2531 0,var(--bg) 55%);color:var(--white);font:14px/1.45 Inter,system-ui,Segoe UI,Roboto,sans-serif;min-height:100vh}
+button,input{font:inherit}button{cursor:pointer;border:1px solid var(--line);border-radius:9px;padding:10px 13px;background:#27313d;color:var(--white);font-weight:750;letter-spacing:.03em;min-height:42px}button:disabled{opacity:.32;cursor:not-allowed}button.primary{background:var(--amber);color:#17191d;border-color:var(--amber)}button.cyan{background:rgba(66,214,197,.14);border-color:rgba(66,214,197,.4);color:var(--cyan)}button.ghost{background:transparent}button:hover:not(:disabled){filter:brightness(1.12)}
+.app{max-width:1200px;margin:auto;padding:18px;display:grid;gap:14px}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.brand{font-size:clamp(17px,3vw,24px);font-weight:950;letter-spacing:.055em;color:var(--amber)}.sub{font-size:11px;color:var(--muted);letter-spacing:.12em}.top-actions{display:flex;gap:8px;align-items:center}.pill{font-size:10px;font-weight:800;border:1px solid var(--line);border-radius:30px;padding:6px 10px;color:var(--cyan);letter-spacing:.08em}
+.notice{border:1px solid #66512c;background:#332a1b;color:#f5d89e;padding:10px 13px;border-radius:10px;font-size:12px}
+.decks{display:grid;grid-template-columns:1fr 1fr;gap:14px}.deck{background:linear-gradient(145deg,#202936,#171d26);border:1px solid var(--line);border-radius:15px;padding:clamp(12px,2vw,20px);min-width:0;display:grid;gap:13px;box-shadow:0 12px 30px #0003}.deck-head{display:flex;justify-content:space-between;align-items:center}.deck-title{font-size:clamp(17px,2.6vw,24px);font-weight:950;letter-spacing:.05em}.deck-a .deck-title{color:var(--amber)}.deck-b .deck-title{color:var(--cyan)}.state{font-size:10px;font-weight:850;letter-spacing:.12em;color:var(--muted)}.state.playing{color:var(--cyan)}.filename{height:38px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:1px solid var(--line);border-radius:8px;padding:9px 10px;background:#111820;color:#dce5ec;font-size:12px}
+.time-row{display:flex;justify-content:space-between;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}.progress{width:100%;accent-color:var(--amber);height:18px}.deck-b .progress{accent-color:var(--cyan)}.controls{display:grid;grid-template-columns:1.3fr repeat(3,1fr);gap:7px}.controls button{padding:9px 5px;font-size:11px}.wave{height:56px;border-radius:8px;background:repeating-linear-gradient(90deg,#ffffff0a 0 1px,transparent 1px 8px),#111820;border:1px solid var(--line);display:flex;align-items:center;justify-content:center;overflow:hidden}.bars{height:70%;width:100%;display:flex;align-items:center;justify-content:space-around;gap:2px;padding:0 8px}.bars i{display:block;width:3px;max-width:5px;border-radius:3px;background:var(--amber);opacity:.72}.deck-b .bars i{background:var(--cyan)}
+.mix{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px 18px;display:grid;gap:8px}.mix-head{display:flex;justify-content:space-between;align-items:center}.mix-title{font-size:12px;font-weight:900;letter-spacing:.1em;color:var(--amber)}.mix-labels{display:flex;justify-content:space-between;font-size:10px;color:var(--muted)}#crossfader{width:100%;accent-color:var(--amber);height:24px}.status{font-size:11px;color:var(--muted);min-height:17px}.footer{font-size:10px;color:#758392;text-align:center;padding:4px}
+@media(max-width:680px){.app{padding:10px;gap:10px}.decks{gap:8px}.deck{padding:10px;gap:9px}.controls{grid-template-columns:1fr 1fr}.controls button{font-size:10px;padding:7px 3px}.wave{height:38px}.notice{font-size:11px}.filename{font-size:10px}.deck-title{font-size:16px}}
+@media(max-width:390px){.decks{grid-template-columns:1fr}.deck{min-height:250px}.controls{grid-template-columns:1.3fr repeat(3,1fr)}}
+</style>
+</head>
+<body>
+<main class="app">
+<header class="top">
+ <div><div class="brand">BPM-DSK STUDIO PRO</div><div class="sub">DUAL DECK · BROWSER PREVIEW</div></div>
+ <div class="top-actions"><span class="pill">WEB DEMO</span><button id="init" class="primary">ACTIVER AUDIO WEB</button></div>
+</header>
+<div class="notice"><strong>Mode navigateur :</strong> cette prévisualisation teste l'interface et la lecture audio du navigateur. Elle n'exécute pas JUCE, JNI ni le service Android natif.</div>
+<section class="decks">
+ <article class="deck deck-a" id="deckA">
+  <div class="deck-head"><div class="deck-title">DECK A</div><span class="state" id="stateA">EMPTY</span></div>
+  <label class="filename" id="nameA" for="fileA">Aucun fichier chargé</label><input id="fileA" type="file" accept="audio/*" hidden>
+  <div class="wave"><div class="bars" id="barsA"></div></div>
+  <div class="time-row"><span id="currentA">00:00</span><span id="durationA">00:00</span></div>
+  <input class="progress" id="seekA" type="range" min="0" max="1000" value="0" aria-label="Position Deck A">
+  <div class="controls"><button class="primary" data-action="load" data-deck="A">LOAD</button><button data-action="play" data-deck="A" disabled>PLAY</button><button data-action="pause" data-deck="A" disabled>PAUSE</button><button data-action="stop" data-deck="A" disabled>STOP</button></div>
+ </article>
+ <article class="deck deck-b" id="deckB">
+  <div class="deck-head"><div class="deck-title">DECK B</div><span class="state" id="stateB">EMPTY</span></div>
+  <label class="filename" id="nameB" for="fileB">Aucun fichier chargé</label><input id="fileB" type="file" accept="audio/*" hidden>
+  <div class="wave"><div class="bars" id="barsB"></div></div>
+  <div class="time-row"><span id="currentB">00:00</span><span id="durationB">00:00</span></div>
+  <input class="progress" id="seekB" type="range" min="0" max="1000" value="0" aria-label="Position Deck B">
+  <div class="controls"><button class="cyan" data-action="load" data-deck="B">LOAD</button><button data-action="play" data-deck="B" disabled>PLAY</button><button data-action="pause" data-deck="B" disabled>PAUSE</button><button data-action="stop" data-deck="B" disabled>STOP</button></div>
+ </article>
+</section>
+<section class="mix">
+ <div class="mix-head"><span class="mix-title">CROSSFADER</span><span class="sub">MASTER MIX · EQUAL POWER</span></div>
+ <div class="mix-labels"><span>DECK A</span><span>DECK B</span></div>
+ <input id="crossfader" type="range" min="0" max="100" value="50" aria-label="Crossfader A vers B">
+ <div class="status" id="status">Interface prête. Activez l'audio web et chargez un fichier dans un Deck.</div>
+</section>
+<div class="footer">BPM-DSK Studio Pro · aperçu indépendant · les tests natifs restent sur Android</div>
+</main>
+<script>
+const decks={A:{audio:new Audio(),url:null,loaded:false,playing:false},B:{audio:new Audio(),url:null,loaded:false,playing:false}};
+const $=id=>document.getElementById(id);let audioEnabled=false;
+function fmt(t){if(!Number.isFinite(t)||t<0)return"00:00";const m=Math.floor(t/60),s=Math.floor(t%60);return String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")}
+function status(t){$("status").textContent=t}
+function setMix(){const x=Number($("crossfader").value)/100;decks.A.audio.volume=Math.cos(x*Math.PI/2);decks.B.audio.volume=Math.sin(x*Math.PI/2)}
+function refresh(k){const d=decks[k],a=d.audio;$("state"+k).textContent=d.playing?"PLAY":d.loaded?"READY":"EMPTY";$("state"+k).classList.toggle("playing",d.playing);$("current"+k).textContent=fmt(a.currentTime);$("duration"+k).textContent=fmt(a.duration);$("seek"+k).value=Number.isFinite(a.duration)&&a.duration>0?Math.round(a.currentTime/a.duration*1000):0;const card=$("deck"+k);card.querySelector('[data-action="play"]').disabled=!d.loaded||d.playing;card.querySelector('[data-action="pause"]').disabled=!d.playing;card.querySelector('[data-action="stop"]').disabled=!d.loaded}
+function makeBars(k){const el=$("bars"+k);el.innerHTML="";for(let i=0;i<72;i++){const b=document.createElement("i");b.style.height=(12+Math.abs(Math.sin(i*1.71)*Math.cos(i*.37))*78)+"%";el.appendChild(b)}}
+for(const k of ["A","B"]){const d=decks[k];d.audio.preload="metadata";d.audio.addEventListener("timeupdate",()=>refresh(k));d.audio.addEventListener("loadedmetadata",()=>{refresh(k);status("Fichier prêt dans Deck "+k+".")});d.audio.addEventListener("ended",()=>{d.playing=false;refresh(k);status("Deck "+k+" : lecture terminée.")});d.audio.addEventListener("error",()=>status("Erreur de lecture du fichier dans Deck "+k+"."));$("file"+k).addEventListener("change",e=>{const f=e.target.files?.[0];if(!f)return;if(d.url)URL.revokeObjectURL(d.url);d.url=URL.createObjectURL(f);d.audio.src=d.url;d.audio.load();d.loaded=true;d.playing=false;$("name"+k).textContent=f.name;refresh(k);status(f.name+" chargé dans Deck "+k+".")});$("seek"+k).addEventListener("input",e=>{if(d.loaded&&Number.isFinite(d.audio.duration))d.audio.currentTime=(Number(e.target.value)/1000)*d.audio.duration});makeBars(k)}
+$("init").addEventListener("click",async()=>{try{const C=window.AudioContext||window.webkitAudioContext;if(C){const ctx=new C();await ctx.resume();await ctx.close()}audioEnabled=true;$("init").textContent="AUDIO WEB ACTIF";$("init").disabled=true;status("Audio navigateur activé. Vous pouvez lire les deux Decks.")}catch(e){status("Activation audio refusée par le navigateur : "+e.message)}});
+document.querySelectorAll("[data-action]").forEach(btn=>btn.addEventListener("click",async()=>{const k=btn.dataset.deck,d=decks[k];switch(btn.dataset.action){case"load":$("file"+k).click();break;case"play":if(!audioEnabled){status("Activez d'abord l'audio web.");return}try{await d.audio.play();d.playing=true;setMix();status("Deck "+k+" en lecture.")}catch(e){status("Lecture impossible : "+e.message)}break;case"pause":d.audio.pause();d.playing=false;status("Deck "+k+" en pause.");break;case"stop":d.audio.pause();d.audio.currentTime=0;d.playing=false;status("Deck "+k+" arrêté.");break}refresh(k)}));
+$("crossfader").addEventListener("input",()=>{setMix();status("Crossfader : "+$("crossfader").value+"% vers Deck B.")});setMix();refresh("A");refresh("B");
+window.addEventListener("beforeunload",()=>Object.values(decks).forEach(d=>{d.audio.pause();if(d.url)URL.revokeObjectURL(d.url)}));
+</script>
+</body>
+</html>
