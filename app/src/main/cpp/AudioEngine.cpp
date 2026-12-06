@@ -150,6 +150,22 @@ bool AudioEngine::isDeckLoaded(int deckIndex) const noexcept {
     return false;
 }
 
+double AudioEngine::getDeckPositionSeconds(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 0.0;
+    return std::max(0.0, transportFor(deckIndex).getCurrentPosition());
+}
+
+double AudioEngine::getDeckDurationSeconds(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 0.0;
+    return std::max(0.0, transportFor(deckIndex).getLengthInSeconds());
+}
+
+void AudioEngine::seekDeck(int deckIndex, double positionSeconds) {
+    if (deckIndex != 0 && deckIndex != 1) return;
+    const auto duration = getDeckDurationSeconds(deckIndex);
+    transportFor(deckIndex).setPosition(std::clamp(positionSeconds, 0.0, duration));
+}
+
 bool AudioEngine::isDeckPlaying(int deckIndex) const noexcept {
     return (deckIndex == 0 || deckIndex == 1) && transportFor(deckIndex).isPlaying();
 }
