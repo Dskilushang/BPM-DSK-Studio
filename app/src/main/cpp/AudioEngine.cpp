@@ -56,13 +56,7 @@ void AudioEngine::ensureAudioOutput() {
     const auto outputRate = outputDevice != nullptr
         ? outputDevice->getCurrentSampleRate()
         : 44100.0;
-    activeSampleRate = outputRate > 0.0 ? outputRate : 44100.0;
-    __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "Android output opened: %s, %.0f Hz.", outputDevice != nullptr ? outputDevice->getName().toRawUTF8() : "unknown", activeSampleRate);
-    testTonePhase = 0.0;
-    testToneSamplesRemaining.store(
-        static_cast<int>(activeSampleRate * 0.75),
-        std::memory_order_release
-    );
+    __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "Android output opened: %s, %.0f Hz.", outputDevice != nullptr ? outputDevice->getName().toRawUTF8() : "unknown", outputRate);
 
     sourcePlayer.setSource(this);
     deviceManager->addAudioCallback(&sourcePlayer);
@@ -189,11 +183,11 @@ void AudioEngine::shutdown() {
 }
 
 void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) {
-    activeSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+    const auto actualSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     deckABuffer.setSize(2, samplesPerBlockExpected, false, false, true);
     deckBBuffer.setSize(2, samplesPerBlockExpected, false, false, true);
-    deckA.prepareToPlay(samplesPerBlockExpected, activeSampleRate);
-    deckB.prepareToPlay(samplesPerBlockExpected, activeSampleRate);
+    deckA.prepareToPlay(samplesPerBlockExpected, actualSampleRate);
+    deckB.prepareToPlay(samplesPerBlockExpected, actualSampleRate);
 }
 
 void AudioEngine::releaseResources() {
@@ -240,24 +234,6 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
         }
     }
 
-    // Emit a short, low-level 440 Hz confirmation tone after startup.
-    auto remaining = testToneSamplesRemaining.load(std::memory_order_relaxed);
-    const auto toneSamples = std::min(remaining, info.numSamples);
-    constexpr double twoPi = juce::MathConstants<double>::twoPi;
-    constexpr float toneGain = 0.125F; // approximately -18 dBFS
-    for (int sample = 0; sample < toneSamples; ++sample) {
-        const auto value = static_cast<float>(std::sin(testTonePhase) * toneGain);
-        for (int channel = 0; channel < outputChannels; ++channel) {
-            output->addSample(channel, info.startSample + sample, value);
-        }
-        testTonePhase += twoPi * 440.0 / activeSampleRate;
-        if (testTonePhase >= twoPi) {
-            testTonePhase -= twoPi;
-        }
-    }
-    if (toneSamples > 0) {
-        testToneSamplesRemaining.store(remaining - toneSamples, std::memory_order_relaxed);
-    }
 }
 
 AudioEngine& getAudioEngine() {

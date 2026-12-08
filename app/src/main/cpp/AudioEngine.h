@@ -52,9 +52,6 @@ private:
     std::atomic<bool> deckBLoaded{false};
     std::atomic<bool> juceInitialised{false};
     std::atomic<bool> audioRunning{false};
-    std::atomic<int> testToneSamplesRemaining{0};
-    double testTonePhase = 0.0;
-    double activeSampleRate = 44100.0;
 };
 
 AudioEngine& getAudioEngine();
