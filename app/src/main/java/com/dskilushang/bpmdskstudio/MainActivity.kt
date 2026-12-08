@@ -201,6 +201,14 @@ private fun DeckStudioScreen(
         if (uri != null) {
             DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck ${if (selectingDeck == 0) "A" else "B"}.")
             runCatching {
+                // Ensure JUCE and the Android output are ready before the first deck load.
+                val (version, message) = onInitializeEngine()
+                engineReady = !version.startsWith("Échec") &&
+                    message.startsWith("Moteur audio prêt") &&
+                    AudioBridge.nativeIsAudioRunning()
+                if (!engineReady) {
+                    error(version.ifBlank { message.ifBlank { "Le moteur audio n'a pas pu démarrer." } })
+                }
                 val (path, name) = copySelectedAudio(uri, selectingDeck)
                 val error = AudioBridge.nativeLoadDeck(selectingDeck, path)
                 DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck(${selectingDeck}) : ${error.ifBlank { "OK" }}")
