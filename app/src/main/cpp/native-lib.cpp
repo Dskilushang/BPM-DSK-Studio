@@ -30,7 +30,7 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeInitialize(
     try {
         getAudioEngine().initialise();
         __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "JNI nativeInitialize succeeded.");
-        return toJavaString(env, "Moteur audio prêt · sortie Android ouverte · test 440 Hz émis.");
+        return toJavaString(env, "Moteur audio prêt · sortie Android ouverte.");
     } catch (const std::exception& error) {
         __android_log_print(ANDROID_LOG_ERROR, "BPMDSK-Audio", "Audio initialization failed: %s", error.what());
         return toJavaString(env, std::string("Sortie audio indisponible : ") + error.what());
