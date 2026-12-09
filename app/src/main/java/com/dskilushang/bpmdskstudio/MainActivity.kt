@@ -141,10 +141,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopAudioPlaybackServiceIfIdle() {
-        val deckALoaded = runCatching { AudioBridge.nativeIsDeckLoaded(0) }.getOrDefault(false)
-        val deckBLoaded = runCatching { AudioBridge.nativeIsDeckLoaded(1) }.getOrDefault(false)
-        if (!deckALoaded && !deckBLoaded) {
-            stopService(Intent(this, AudioPlaybackService::class.java).setAction(AudioPlaybackService.ACTION_STOP))
+        // Keep the foreground service alive while either deck is actually playing.
+        // A loaded-but-paused deck must not keep the media service running forever.
+        val deckAPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(0) }.getOrDefault(false)
+        val deckBPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(1) }.getOrDefault(false)
+        if (!deckAPlaying && !deckBPlaying) {
+            stopService(Intent(this, AudioPlaybackService::class.java))
             DiagnosticJournal.write("INFO", "Aucun Deck en lecture : arrêt du service mediaPlayback demandé.")
         }
     }
