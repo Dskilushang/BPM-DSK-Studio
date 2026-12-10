@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
                             MusicLibraryStore(this).addToPlaylist(uri, title)
                         },
                         removePlaylistTrack = { uri -> MusicLibraryStore(this).removeFromPlaylist(uri) },
+                        movePlaylistTrack = { uri, direction -> MusicLibraryStore(this).moveTrack(uri, direction) },
                         loadPlaylistTrack = { uri, deck -> copyAudioToCache(Uri.parse(uri), deck) },
                         readJournal = { DiagnosticJournal.read() },
                         clearJournal = { DiagnosticJournal.clear() },
@@ -170,6 +171,7 @@ private fun DeckStudioScreen(
     loadSavedPlaylist: () -> List<PlaylistTrack>,
     addPlaylistTrack: (Uri, String) -> List<PlaylistTrack>,
     removePlaylistTrack: (String) -> List<PlaylistTrack>,
+    movePlaylistTrack: (String, Int) -> List<PlaylistTrack>,
     loadPlaylistTrack: (String, Int) -> Pair<String, String>,
     readJournal: () -> String,
     clearJournal: () -> Unit,
@@ -451,6 +453,18 @@ private fun DeckStudioScreen(
                             playlist.forEachIndexed { index, track ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text("${index + 1}. ${track.title}", color = Color.White, fontSize = 9.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                                    TextButton(enabled = index > 0, onClick = {
+                                        playlist.clear()
+                                        playlist.addAll(movePlaylistTrack(track.uri, -1))
+                                    }, contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)) {
+                                        Text("↑", color = if (index > 0) Color.White else Color.DarkGray, fontSize = 10.sp)
+                                    }
+                                    TextButton(enabled = index < playlist.lastIndex, onClick = {
+                                        playlist.clear()
+                                        playlist.addAll(movePlaylistTrack(track.uri, 1))
+                                    }, contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)) {
+                                        Text("↓", color = if (index < playlist.lastIndex) Color.White else Color.DarkGray, fontSize = 10.sp)
+                                    }
                                     TextButton(onClick = { loadPlaylistItem(track, 0) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
                                         Text("A", color = Color(0xFFFFC247), fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                     }
