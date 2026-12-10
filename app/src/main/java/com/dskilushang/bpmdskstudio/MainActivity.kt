@@ -437,53 +437,24 @@ private fun DeckStudioScreen(
                 )
             }
 
-            Card(
-                Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("PLAYLIST", color = Color(0xFFFFC247), fontWeight = FontWeight.Bold, fontSize = if (compact) 10.sp else 13.sp)
-                        Text("${playlist.size} TITRES · AUTO-SAUVEGARDE", color = Color.LightGray, fontSize = 8.sp)
-                    }
-                    if (playlist.isEmpty()) {
-                        Text("Chargez un morceau avec LOAD pour l'ajouter à votre Playlist.", color = Color.LightGray, fontSize = 9.sp)
-                    } else {
-                        Column(Modifier.fillMaxWidth().heightIn(max = if (compact) 48.dp else 72.dp).verticalScroll(rememberScrollState())) {
-                            playlist.forEachIndexed { index, track ->
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${index + 1}. ${track.title}", color = Color.White, fontSize = 9.sp, maxLines = 1, modifier = Modifier.weight(1f))
-                                    TextButton(enabled = index > 0, onClick = {
-                                        playlist.clear()
-                                        playlist.addAll(movePlaylistTrack(track.uri, -1))
-                                    }, contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)) {
-                                        Text("↑", color = if (index > 0) Color.White else Color.DarkGray, fontSize = 10.sp)
-                                    }
-                                    TextButton(enabled = index < playlist.lastIndex, onClick = {
-                                        playlist.clear()
-                                        playlist.addAll(movePlaylistTrack(track.uri, 1))
-                                    }, contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)) {
-                                        Text("↓", color = if (index < playlist.lastIndex) Color.White else Color.DarkGray, fontSize = 10.sp)
-                                    }
-                                    TextButton(onClick = { loadPlaylistItem(track, 0) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                                        Text("A", color = Color(0xFFFFC247), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                    TextButton(onClick = { loadPlaylistItem(track, 1) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                                        Text("B", color = Color(0xFF42D6C5), fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                    TextButton(onClick = {
-                                        playlist.clear()
-                                        playlist.addAll(removePlaylistTrack(track.uri))
-                                        status = "Titre retiré de la Playlist. Le fichier original reste intact."
-                                    }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
-                                        Text("RETIRER", color = Color(0xFFFF8A80), fontSize = 8.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            WorkspaceArea(
+                playlist = playlist,
+                compact = compact,
+                onMoveTrack = { uri, direction ->
+                    val reordered = movePlaylistTrack(uri, direction)
+                    playlist.clear()
+                    playlist.addAll(reordered)
+                    reordered
+                },
+                onLoadTrack = { track, deckIndex -> loadPlaylistItem(track, deckIndex) },
+                onRemoveTrack = { uri ->
+                    val updated = removePlaylistTrack(uri)
+                    playlist.clear()
+                    playlist.addAll(updated)
+                    updated
+                },
+                onStatus = { status = it }
+            )
 
             Card(
                 Modifier.fillMaxWidth(),
