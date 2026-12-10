@@ -40,6 +40,20 @@ class MusicLibraryStore(context: Context) {
         return updated
     }
 
+    fun moveTrack(uri: String, direction: Int): List<PlaylistTrack> {
+        val tracks = getPlaylist().toMutableList()
+        val currentIndex = tracks.indexOfFirst { it.uri == uri }
+        if (currentIndex < 0) return tracks
+        val targetIndex = (currentIndex + direction.coerceIn(-1, 1))
+            .coerceIn(0, tracks.lastIndex)
+        if (targetIndex != currentIndex) {
+            val track = tracks.removeAt(currentIndex)
+            tracks.add(targetIndex, track)
+            savePlaylist(tracks)
+        }
+        return tracks
+    }
+
     private fun savePlaylist(tracks: List<PlaylistTrack>) {
         val array = JSONArray()
         tracks.forEach { track ->
