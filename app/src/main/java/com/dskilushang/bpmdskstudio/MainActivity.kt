@@ -85,6 +85,12 @@ class MainActivity : ComponentActivity() {
                             DiagnosticJournal.write("INFO", "Copie du fichier sélectionné pour Deck ${if (deck == 0) "A" else "B"}.")
                             copyAudioToCache(uri, deck)
                         },
+                        loadSavedPlaylist = { MusicLibraryStore(this).getPlaylist() },
+                        addPlaylistTrack = { uri, title ->
+                            runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                            MusicLibraryStore(this).addToPlaylist(uri, title)
+                        },
+                        removePlaylistTrack = { uri -> MusicLibraryStore(this).removeFromPlaylist(uri) },
                         readJournal = { DiagnosticJournal.read() },
                         clearJournal = { DiagnosticJournal.clear() },
                         copyJournal = {
@@ -160,6 +166,9 @@ private fun DeckStudioScreen(
     onStopPlaybackServiceIfIdle: () -> Unit,
     onInitializeEngine: () -> Pair<String, String>,
     copySelectedAudio: (Uri, Int) -> Pair<String, String>,
+    loadSavedPlaylist: () -> List<PlaylistTrack>,
+    addPlaylistTrack: (Uri, String) -> List<PlaylistTrack>,
+    removePlaylistTrack: (String) -> List<PlaylistTrack>,
     readJournal: () -> String,
     clearJournal: () -> Unit,
     copyJournal: () -> Unit
@@ -180,6 +189,7 @@ private fun DeckStudioScreen(
     var engineReady by remember { mutableStateOf(false) }
     var showJournal by remember { mutableStateOf(false) }
     var journalContent by remember { mutableStateOf("") }
+    val playlist = remember { mutableStateListOf<PlaylistTrack>().apply { addAll(loadSavedPlaylist()) } }
 
     LaunchedEffect(deckAPlaying, deckBPlaying, deckALoaded, deckBLoaded) {
         while (deckAPlaying || deckBPlaying) {
@@ -228,7 +238,9 @@ private fun DeckStudioScreen(
                     deckBPosition = 0f
                     deckBDuration = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
                 }
-                status = "Fichier chargé dans le Deck ${if (selectingDeck == 0) "A" else "B"}."
+                playlist.clear()
+                playlist.addAll(addPlaylistTrack(uri, name))
+                status = "Fichier chargé dans le Deck ${if (selectingDeck == 0) "A" else "B"} ; ajouté à la Playlist."
             }.onFailure {
                 DiagnosticJournal.write("ERROR", "Échec chargement Deck : ${it.javaClass.name}: ${it.message}; ${it.stackTraceToString()}")
                 status = "Erreur de chargement : ${it.message.orEmpty()}"
@@ -386,6 +398,36 @@ private fun DeckStudioScreen(
                         status = "Deck B arrêté."
                     }
                 )
+            }
+
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("PLAYLIST", color = Color(0xFFFFC247), fontWeight = FontWeight.Bold, fontSize = if (compact) 10.sp else 13.sp)
+                        Text("${playlist.size} TITRES · AUTO-SAUVEGARDE", color = Color.LightGray, fontSize = 8.sp)
+                    }
+                    if (playlist.isEmpty()) {
+                        Text("Chargez un morceau avec LOAD pour l'ajouter à votre Playlist.", color = Color.LightGray, fontSize = 9.sp)
+                    } else {
+                        Column(Modifier.fillMaxWidth().heightIn(max = if (compact) 48.dp else 72.dp).verticalScroll(rememberScrollState())) {
+                            playlist.forEachIndexed { index, track ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${index + 1}. ${track.title}", color = Color.White, fontSize = 9.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        playlist.clear()
+                                        playlist.addAll(removePlaylistTrack(track.uri))
+                                        status = "Titre retiré de la Playlist. Le fichier original reste intact."
+                                    }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                        Text("RETIRER", color = Color(0xFFFF8A80), fontSize = 8.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Card(
