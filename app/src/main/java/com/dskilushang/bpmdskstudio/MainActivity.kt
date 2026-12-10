@@ -2,92 +2,85 @@ package com.dskilushang.bpmdskstudio
 
 import android.Manifest
 import android.content.ClipData
-import android.content.Intent
 import android.content.ClipboardManager
-import android.net.Uri
-import android.os.Bundle
-import android.os.Build
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.core.content.ContextCompat
-import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.dskilushang.bpmdskstudio.audio.AudioBridge
 import com.dskilushang.bpmdskstudio.diagnostics.DiagnosticJournal
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.text.font.FontFamily
-import java.io.File
-import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
-    private var engineInitialized = false
+    private val activeCacheFiles = arrayOfNulls<File>(2)
+    private val cacheSlotCounters = intArrayOf(0, 0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DiagnosticJournal.initialize(this)
         DiagnosticJournal.write("INFO", "MainActivity onCreate.")
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4202)
         }
 
-        // Keep native JUCE/JNI initialization out of Activity startup.
-        // The UI must be able to render independently of the audio engine.
-        val initializationMessage = "Interface prête. Initialisez le moteur audio pour continuer."
-        val engineVersion = "BPM-DSK Studio Pro · Android"
+        val initializationMessage = "Prêt · Initialisez l'audio ou chargez un titre (Deck A / B)."
 
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFFFFC247),
-                    secondary = Color(0xFF42D6C5),
-                    background = Color(0xFF101319),
-                    surface = Color(0xFF1A2029)
+                    primary = DeckAAccent,
+                    secondary = DeckBAccent,
+                    background = ConsoleBg,
+                    surface = PanelSurface
                 )
             ) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Surface(Modifier.fillMaxSize(), color = ConsoleBg) {
                     DeckStudioScreen(
-                        engineVersion = engineVersion,
                         initializationMessage = initializationMessage,
                         onStartPlaybackService = { deck, title -> startAudioPlaybackService(deck, title) },
                         onStopPlaybackServiceIfIdle = { stopAudioPlaybackServiceIfIdle() },
-                        onInitializeEngine = {
-                            DiagnosticJournal.write("INFO", "Action utilisateur : initialiser le moteur audio.")
-                            runCatching {
-                                val message = AudioBridge.initializeEngine(this)
-                                val running = AudioBridge.nativeIsAudioRunning()
-                                engineInitialized = running
-                                DiagnosticJournal.write(if (running) "INFO" else "ERROR", "État moteur audio=${running}; résultat=${message}")
-                                val version = if (running) AudioBridge.nativeGetEngineVersion() else "Échec : sortie audio non démarrée."
-                                version to message
-                            }.getOrElse {
-                                DiagnosticJournal.write("ERROR", "Échec initialisation : ${it.javaClass.name}: ${it.message}; ${it.stackTraceToString()}")
-                                "Échec JUCE/JNI : ${it.javaClass.simpleName}: ${it.message.orEmpty()}" to ""
-                            }
-                        },
-                        copySelectedAudio = { uri, deck ->
-                            DiagnosticJournal.write("INFO", "Copie du fichier sélectionné pour Deck ${if (deck == 0) "A" else "B"}.")
-                            copyAudioToCache(uri, deck)
-                        },
+                        onInitializeEngine = { initializeNativeAudio() },
+                        copySelectedAudio = { uri, deck -> copyAudioToCache(uri, deck) },
+                        onDeckFileCommitted = { deck, newPath -> commitDeckCacheFile(deck, newPath) },
                         loadSavedPlaylist = { MusicLibraryStore(this).getPlaylist() },
                         addPlaylistTrack = { uri, title ->
-                            runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                            runCatching {
+                                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }.onFailure {
+                                DiagnosticJournal.write("WARN", "Permission persistante URI refusée : ${it.message}")
+                            }
                             MusicLibraryStore(this).addToPlaylist(uri, title)
                         },
                         removePlaylistTrack = { uri -> MusicLibraryStore(this).removeFromPlaylist(uri) },
@@ -103,12 +96,26 @@ class MainActivity : ComponentActivity() {
                                     DiagnosticJournal.read()
                                 )
                             )
-                            Toast.makeText(this, "Journal copié. Collez-le directement dans la conversation.", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "Journal copié dans le presse-papiers.", Toast.LENGTH_LONG).show()
                             DiagnosticJournal.write("INFO", "Journal de diagnostic copié dans le presse-papiers.")
                         }
                     )
                 }
             }
+        }
+    }
+
+    private fun initializeNativeAudio(): Pair<String, String> {
+        DiagnosticJournal.write("INFO", "Initialisation moteur audio demandée.")
+        return runCatching {
+            val message = AudioBridge.initializeEngine(this)
+            val running = AudioBridge.nativeIsAudioRunning()
+            DiagnosticJournal.write(if (running) "INFO" else "ERROR", "État moteur audio=$running; résultat=$message")
+            val version = if (running) AudioBridge.nativeGetEngineVersion() else "Échec : sortie audio non démarrée."
+            version to message
+        }.getOrElse {
+            DiagnosticJournal.write("ERROR", "Échec initialisation : ${it.javaClass.name}: ${it.message}; ${it.stackTraceToString()}")
+            "Échec JUCE/JNI : ${it.javaClass.simpleName}: ${it.message.orEmpty()}" to ""
         }
     }
 
@@ -118,23 +125,46 @@ class MainActivity : ComponentActivity() {
             if (cursor.moveToFirst() && nameIndex >= 0) cursor.getString(nameIndex) else null
         } ?: "Audio sélectionné"
 
-        val extension = displayName.substringAfterLast('.', "audio").let {
-            if (it.length in 2..8) it else "audio"
+        val extension = displayName.substringAfterLast('.', "audio")
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+            .let { if (it.length in 2..8) it else "audio" }
+
+        val slot = synchronized(cacheSlotCounters) {
+            cacheSlotCounters[deckIndex] = (cacheSlotCounters[deckIndex] + 1) % 2
+            cacheSlotCounters[deckIndex]
         }
-        val target = File(cacheDir, "deck_${if (deckIndex == 0) "A" else "B"}.$extension")
+        val target = File(cacheDir, "deck_${if (deckIndex == 0) "A" else "B"}_$slot.$extension")
         contentResolver.openInputStream(uri).use { input ->
             requireNotNull(input) { "Impossible d'ouvrir le fichier sélectionné." }
             target.outputStream().use { output -> input.copyTo(output) }
         }
-        DiagnosticJournal.write("INFO", "Fichier copié : ${displayName}; taille=${target.length()} octets.")
+        DiagnosticJournal.write("INFO", "Fichier copié : $displayName; taille=${target.length()} octets.")
         return target.absolutePath to displayName
     }
 
+    private fun commitDeckCacheFile(deckIndex: Int, newPath: String) {
+        val newFile = File(newPath)
+        val previous = activeCacheFiles[deckIndex]
+        activeCacheFiles[deckIndex] = newFile
+        if (previous != null && previous.absolutePath != newFile.absolutePath) {
+            runCatching { previous.delete() }
+        }
+    }
+
     override fun onStop() {
-        // Do not stop JUCE here: Android invokes onStop when the document
-        // picker opens and when the user briefly switches apps.
-        DiagnosticJournal.write("INFO", "onStop : interface en arrière-plan; moteur audio laissé au service de lecture.")
+        DiagnosticJournal.write("INFO", "onStop : interface en arrière-plan; moteur audio conservé.")
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            stopService(Intent(this, AudioPlaybackService::class.java))
+            if (AudioBridge.isSubsystemInitialized()) {
+                runCatching { AudioBridge.nativeShutdown() }
+            }
+        }
+        super.onDestroy()
     }
 
     private fun startAudioPlaybackService(deckIndex: Int, trackTitle: String) {
@@ -149,8 +179,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopAudioPlaybackServiceIfIdle() {
-        // Keep the foreground service alive while either deck is actually playing.
-        // A loaded-but-paused deck must not keep the media service running forever.
+        if (!AudioBridge.isSubsystemInitialized()) return
         val deckAPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(0) }.getOrDefault(false)
         val deckBPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(1) }.getOrDefault(false)
         if (!deckAPlaying && !deckBPlaying) {
@@ -160,14 +189,24 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class DeckUiState(
+    val fileName: String = "Aucun fichier chargé",
+    val loaded: Boolean = false,
+    val loading: Boolean = false,
+    val playing: Boolean = false,
+    val positionSeconds: Float = 0f,
+    val durationSeconds: Float = 0f,
+    val cueSeconds: Float = 0f
+)
+
 @Composable
 private fun DeckStudioScreen(
-    engineVersion: String,
     initializationMessage: String,
     onStartPlaybackService: (Int, String) -> Unit,
     onStopPlaybackServiceIfIdle: () -> Unit,
     onInitializeEngine: () -> Pair<String, String>,
     copySelectedAudio: (Uri, Int) -> Pair<String, String>,
+    onDeckFileCommitted: (Int, String) -> Unit,
     loadSavedPlaylist: () -> List<PlaylistTrack>,
     addPlaylistTrack: (Uri, String) -> List<PlaylistTrack>,
     removePlaylistTrack: (String) -> List<PlaylistTrack>,
@@ -177,70 +216,151 @@ private fun DeckStudioScreen(
     clearJournal: () -> Unit,
     copyJournal: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf(initializationMessage) }
-    var deckAName by remember { mutableStateOf("Aucun fichier chargé") }
-    var deckBName by remember { mutableStateOf("Aucun fichier chargé") }
-    var deckALoaded by remember { mutableStateOf(false) }
-    var deckBLoaded by remember { mutableStateOf(false) }
-    var deckAPlaying by remember { mutableStateOf(false) }
-    var deckBPlaying by remember { mutableStateOf(false) }
-    var deckAPosition by remember { mutableFloatStateOf(0f) }
-    var deckBPosition by remember { mutableFloatStateOf(0f) }
-    var deckADuration by remember { mutableFloatStateOf(0f) }
-    var deckBDuration by remember { mutableFloatStateOf(0f) }
-    var crossfader by remember { mutableFloatStateOf(0.5f) }
-    var selectingDeck by remember { mutableIntStateOf(0) }
+    var engineVersion by remember { mutableStateOf("JUCE 9.0.6 · Android") }
     var engineReady by remember { mutableStateOf(false) }
+
+    var deckA by remember { mutableStateOf(DeckUiState()) }
+    var deckB by remember { mutableStateOf(DeckUiState()) }
+    var mixerState by remember { mutableStateOf(MixerConsoleState()) }
+
+    var selectingDeck by remember { mutableIntStateOf(0) }
     var showJournal by remember { mutableStateOf(false) }
     var journalContent by remember { mutableStateOf("") }
     val playlist = remember { mutableStateListOf<PlaylistTrack>().apply { addAll(loadSavedPlaylist()) } }
 
-    fun loadPlaylistItem(track: PlaylistTrack, deckIndex: Int) {
-        runCatching {
-            if (!engineReady || !AudioBridge.nativeIsAudioRunning()) {
-                val (version, message) = onInitializeEngine()
-                engineReady = !version.startsWith("Échec") &&
-                    message.startsWith("Moteur audio prêt") &&
-                    AudioBridge.nativeIsAudioRunning()
-                if (!engineReady) error(version.ifBlank { message.ifBlank { "Le moteur audio n'a pas pu démarrer." } })
+    fun applyMixerSettingsToNative(state: MixerConsoleState) {
+        if (!AudioBridge.isSubsystemInitialized()) return
+        AudioBridge.nativeSetDeckVolume(0, state.deckAVolume)
+        AudioBridge.nativeSetDeckVolume(1, state.deckBVolume)
+        AudioBridge.nativeSetMasterVolume(state.masterVolume)
+        AudioBridge.nativeSetCrossfader(state.crossfader)
+        AudioBridge.nativeSetDeckGainDb(0, state.deckAEq.gainDb)
+        AudioBridge.nativeSetDeckEq(0, 0, state.deckAEq.lowDb)
+        AudioBridge.nativeSetDeckEq(0, 1, state.deckAEq.midDb)
+        AudioBridge.nativeSetDeckEq(0, 2, state.deckAEq.highDb)
+        AudioBridge.nativeSetDeckGainDb(1, state.deckBEq.gainDb)
+        AudioBridge.nativeSetDeckEq(1, 0, state.deckBEq.lowDb)
+        AudioBridge.nativeSetDeckEq(1, 1, state.deckBEq.midDb)
+        AudioBridge.nativeSetDeckEq(1, 2, state.deckBEq.highDb)
+    }
+
+    suspend fun ensureEngineReady(): Boolean {
+        if (engineReady && AudioBridge.isSubsystemInitialized() && AudioBridge.nativeIsAudioRunning()) {
+            return true
+        }
+        val (version, message) = withContext(Dispatchers.IO) { onInitializeEngine() }
+        val ok = !version.startsWith("Échec") &&
+            message.startsWith("Moteur audio prêt") &&
+            AudioBridge.isSubsystemInitialized() &&
+            AudioBridge.nativeIsAudioRunning()
+        engineReady = ok
+        if (ok) {
+            engineVersion = version
+            applyMixerSettingsToNative(mixerState)
+            status = message
+        } else {
+            status = version.ifBlank { message.ifBlank { "Le moteur audio n'a pas pu démarrer." } }
+        }
+        return ok
+    }
+
+    fun updateDeckState(deckIndex: Int, transform: (DeckUiState) -> DeckUiState) {
+        if (deckIndex == 0) deckA = transform(deckA) else deckB = transform(deckB)
+    }
+
+    fun loadAudioAsync(
+        deckIndex: Int,
+        addToPlaylistUri: Uri?,
+        copyBlock: () -> Pair<String, String>
+    ) {
+        scope.launch {
+            updateDeckState(deckIndex) { it.copy(loading = true) }
+            status = "Chargement Deck ${if (deckIndex == 0) "A" else "B"}…"
+            runCatching {
+                if (!ensureEngineReady()) error(status)
+                val (path, name, duration) = withContext(Dispatchers.IO) {
+                    val (copiedPath, displayName) = copyBlock()
+                    val error = AudioBridge.nativeLoadDeck(deckIndex, copiedPath)
+                    DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck($deckIndex) : ${error.ifBlank { "OK" }}")
+                    if (error.isNotBlank()) error("Deck ${if (deckIndex == 0) "A" else "B"} : $error")
+                    onDeckFileCommitted(deckIndex, copiedPath)
+                    val len = AudioBridge.nativeGetDeckDurationSeconds(deckIndex).toFloat().coerceAtLeast(0f)
+                    Triple(copiedPath, displayName, len)
+                }
+                updateDeckState(deckIndex) {
+                    DeckUiState(
+                        fileName = name,
+                        loaded = true,
+                        loading = false,
+                        playing = false,
+                        positionSeconds = 0f,
+                        durationSeconds = duration,
+                        cueSeconds = 0f
+                    )
+                }
+                if (addToPlaylistUri != null) {
+                    val updated = withContext(Dispatchers.IO) { addPlaylistTrack(addToPlaylistUri, name) }
+                    playlist.clear()
+                    playlist.addAll(updated)
+                }
+                onStopPlaybackServiceIfIdle()
+                status = "\"$name\" prêt dans Deck ${if (deckIndex == 0) "A" else "B"}."
+                DiagnosticJournal.write("INFO", "Deck $deckIndex chargé ($path).")
+            }.onFailure { err ->
+                updateDeckState(deckIndex) { it.copy(loading = false) }
+                DiagnosticJournal.write("ERROR", "Échec chargement Deck $deckIndex : ${err.javaClass.name}: ${err.message}")
+                status = "Erreur chargement : ${err.message.orEmpty()}"
             }
-            val (path, name) = loadPlaylistTrack(track.uri, deckIndex)
-            val error = AudioBridge.nativeLoadDeck(deckIndex, path)
-            if (error.isNotBlank()) error("Deck ${if (deckIndex == 0) "A" else "B"} : $error")
-            if (deckIndex == 0) {
-                deckAName = name
-                deckALoaded = true
-                deckAPlaying = false
-                deckAPosition = 0f
-                deckADuration = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
-            } else {
-                deckBName = name
-                deckBLoaded = true
-                deckBPlaying = false
-                deckBPosition = 0f
-                deckBDuration = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
-            }
-            status = "\"$name\" chargé dans le Deck ${if (deckIndex == 0) "A" else "B"}."
-            DiagnosticJournal.write("INFO", "Playlist : chargement de ${track.uri} dans Deck $deckIndex.")
-        }.onFailure {
-            status = "Impossible de charger ce titre : ${it.message.orEmpty()}"
-            DiagnosticJournal.write("ERROR", "Échec chargement depuis Playlist : ${it.javaClass.name}: ${it.message}")
         }
     }
 
-    LaunchedEffect(deckAPlaying, deckBPlaying, deckALoaded, deckBLoaded) {
-        while (deckAPlaying || deckBPlaying) {
-            if (deckALoaded) {
-                deckAPlaying = AudioBridge.nativeIsDeckPlaying(0)
-                deckAPosition = AudioBridge.nativeGetDeckPositionSeconds(0).toFloat().coerceAtLeast(0f)
-                deckADuration = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
+    // Continuous synchronization with native engine (VU meters, Auto Fade, MediaSession, track end)
+    LaunchedEffect(engineReady) {
+        var wasAnyPlaying = false
+        while (engineReady) {
+            val running = AudioBridge.isSubsystemInitialized() && AudioBridge.nativeIsAudioRunning()
+            if (!running) {
+                engineReady = false
+                break
             }
-            if (deckBLoaded) {
-                deckBPlaying = AudioBridge.nativeIsDeckPlaying(1)
-                deckBPosition = AudioBridge.nativeGetDeckPositionSeconds(1).toFloat().coerceAtLeast(0f)
-                deckBDuration = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
+            val aPlaying = AudioBridge.nativeIsDeckPlaying(0)
+            val bPlaying = AudioBridge.nativeIsDeckPlaying(1)
+            val fading = AudioBridge.nativeIsAutoFadeActive()
+
+            if (deckA.loaded) {
+                deckA = deckA.copy(
+                    playing = aPlaying,
+                    positionSeconds = AudioBridge.nativeGetDeckPositionSeconds(0).toFloat().coerceAtLeast(0f),
+                    durationSeconds = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f),
+                    cueSeconds = AudioBridge.nativeGetDeckCueSeconds(0).toFloat().coerceAtLeast(0f)
+                )
             }
-            delay(250)
+            if (deckB.loaded) {
+                deckB = deckB.copy(
+                    playing = bPlaying,
+                    positionSeconds = AudioBridge.nativeGetDeckPositionSeconds(1).toFloat().coerceAtLeast(0f),
+                    durationSeconds = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f),
+                    cueSeconds = AudioBridge.nativeGetDeckCueSeconds(1).toFloat().coerceAtLeast(0f)
+                )
+            }
+
+            mixerState = mixerState.copy(
+                crossfader = if (fading) AudioBridge.nativeGetCrossfader() else mixerState.crossfader,
+                autoFadeActive = fading,
+                deckALevel = AudioBridge.nativeGetDeckLevel(0),
+                deckBLevel = AudioBridge.nativeGetDeckLevel(1),
+                masterLevel = AudioBridge.nativeGetMasterLevel()
+            )
+
+            val anyPlaying = aPlaying || bPlaying
+            if (wasAnyPlaying && !anyPlaying) {
+                onStopPlaybackServiceIfIdle()
+            }
+            wasAnyPlaying = anyPlaying
+
+            delay(if (anyPlaying || fading) 65L else 300L)
         }
     }
 
@@ -248,197 +368,263 @@ private fun DeckStudioScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck ${if (selectingDeck == 0) "A" else "B"}.")
-            runCatching {
-                // Ensure JUCE and the Android output are ready before the first deck load.
-                val (version, message) = onInitializeEngine()
-                engineReady = !version.startsWith("Échec") &&
-                    message.startsWith("Moteur audio prêt") &&
-                    AudioBridge.nativeIsAudioRunning()
-                if (!engineReady) {
-                    error(version.ifBlank { message.ifBlank { "Le moteur audio n'a pas pu démarrer." } })
-                }
-                val (path, name) = copySelectedAudio(uri, selectingDeck)
-                val error = AudioBridge.nativeLoadDeck(selectingDeck, path)
-                DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck(${selectingDeck}) : ${error.ifBlank { "OK" }}")
-                if (error.isNotBlank()) error("Deck ${if (selectingDeck == 0) "A" else "B"} : $error")
-                if (selectingDeck == 0) {
-                    deckAName = name
-                    deckALoaded = true
-                    deckAPlaying = false
-                    deckAPosition = 0f
-                    deckADuration = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
-                } else {
-                    deckBName = name
-                    deckBLoaded = true
-                    deckBPlaying = false
-                    deckBPosition = 0f
-                    deckBDuration = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
-                }
-                playlist.clear()
-                playlist.addAll(addPlaylistTrack(uri, name))
-                status = "Fichier chargé dans le Deck ${if (selectingDeck == 0) "A" else "B"} ; ajouté à la Playlist."
-            }.onFailure {
-                DiagnosticJournal.write("ERROR", "Échec chargement Deck : ${it.javaClass.name}: ${it.message}; ${it.stackTraceToString()}")
-                status = "Erreur de chargement : ${it.message.orEmpty()}"
-            }
+            val targetDeck = selectingDeck
+            DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck ${if (targetDeck == 0) "A" else "B"}.")
+            loadAudioAsync(targetDeck, addToPlaylistUri = uri) { copySelectedAudio(uri, targetDeck) }
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val compact = maxHeight < 430.dp
+    fun handleDeckPlay(deckIndex: Int) {
+        val error = AudioBridge.nativePlayDeck(deckIndex)
+        val label = if (deckIndex == 0) "A" else "B"
+        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck $label : ${error.ifBlank { "OK" }}")
+        if (error.isBlank()) {
+            updateDeckState(deckIndex) { it.copy(playing = true) }
+            val title = if (deckIndex == 0) deckA.fileName else deckB.fileName
+            onStartPlaybackService(deckIndex, title)
+            status = "Deck $label en lecture."
+        } else {
+            status = "Deck $label : $error"
+        }
+    }
+
+    fun handleDeckPause(deckIndex: Int) {
+        AudioBridge.nativePauseDeck(deckIndex)
+        val label = if (deckIndex == 0) "A" else "B"
+        DiagnosticJournal.write("INFO", "PAUSE Deck $label.")
+        updateDeckState(deckIndex) { it.copy(playing = false) }
+        onStopPlaybackServiceIfIdle()
+        status = "Deck $label en pause."
+    }
+
+    fun handleDeckStop(deckIndex: Int) {
+        AudioBridge.nativeStopDeck(deckIndex)
+        val label = if (deckIndex == 0) "A" else "B"
+        DiagnosticJournal.write("INFO", "STOP Deck $label.")
+        updateDeckState(deckIndex) { it.copy(playing = false, positionSeconds = 0f) }
+        onStopPlaybackServiceIfIdle()
+        status = "Deck $label arrêté (00:00)."
+    }
+
+    fun handleDeckCue(deckIndex: Int) {
+        val cuePos = AudioBridge.nativeCueDeck(deckIndex).toFloat().coerceAtLeast(0f)
+        val playing = AudioBridge.nativeIsDeckPlaying(deckIndex)
+        val label = if (deckIndex == 0) "A" else "B"
+        updateDeckState(deckIndex) {
+            it.copy(
+                playing = playing,
+                cueSeconds = cuePos,
+                positionSeconds = if (!playing) AudioBridge.nativeGetDeckPositionSeconds(deckIndex).toFloat().coerceAtLeast(0f) else it.positionSeconds
+            )
+        }
+        onStopPlaybackServiceIfIdle()
+        status = "Deck $label · CUE à ${DjConsoleMath.formatDeckTime(cuePos)}."
+    }
+
+    fun handleDeckCup(deckIndex: Int) {
+        val error = AudioBridge.nativeCupDeck(deckIndex)
+        val label = if (deckIndex == 0) "A" else "B"
+        if (error.isBlank()) {
+            val cuePos = AudioBridge.nativeGetDeckCueSeconds(deckIndex).toFloat().coerceAtLeast(0f)
+            updateDeckState(deckIndex) { it.copy(playing = true, positionSeconds = cuePos) }
+            val title = if (deckIndex == 0) deckA.fileName else deckB.fileName
+            onStartPlaybackService(deckIndex, title)
+            status = "Deck $label · CUP depuis ${DjConsoleMath.formatDeckTime(cuePos)}."
+        } else {
+            status = "Deck $label : $error"
+        }
+    }
+
+    fun handleDeckGainChange(deckIndex: Int, gainDb: Float) {
+        val clamped = gainDb.coerceIn(-12f, 12f)
+        mixerState = if (deckIndex == 0) {
+            mixerState.copy(deckAEq = mixerState.deckAEq.copy(gainDb = clamped))
+        } else {
+            mixerState.copy(deckBEq = mixerState.deckBEq.copy(gainDb = clamped))
+        }
+        if (engineReady) AudioBridge.nativeSetDeckGainDb(deckIndex, clamped)
+    }
+
+    fun handleDeckEqChange(deckIndex: Int, band: Int, gainDb: Float) {
+        val clamped = gainDb.coerceIn(-18f, 12f)
+        fun DeckEqState.withBand() = when (band) {
+            0 -> copy(lowDb = clamped)
+            1 -> copy(midDb = clamped)
+            else -> copy(highDb = clamped)
+        }
+        mixerState = if (deckIndex == 0) {
+            mixerState.copy(deckAEq = mixerState.deckAEq.withBand())
+        } else {
+            mixerState.copy(deckBEq = mixerState.deckBEq.withBand())
+        }
+        if (engineReady) AudioBridge.nativeSetDeckEq(deckIndex, band, clamped)
+    }
+
+    fun handleResetEq() {
+        mixerState = mixerState.copy(deckAEq = DeckEqState(), deckBEq = DeckEqState())
+        if (engineReady) {
+            for (deck in 0..1) {
+                AudioBridge.nativeSetDeckGainDb(deck, 0f)
+                for (band in 0..2) AudioBridge.nativeSetDeckEq(deck, band, 0f)
+            }
+        }
+        status = "EQ & Gain réinitialisés à 0 dB."
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .safeDrawingPadding()
+    ) {
+        val compact = maxHeight < 450.dp
         Column(
-            modifier = Modifier.fillMaxSize().padding(
-                horizontal = if (compact) 6.dp else 20.dp,
-                vertical = if (compact) 4.dp else 14.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 12.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    horizontal = if (compact) 6.dp else 14.dp,
+                    vertical = if (compact) 4.dp else 10.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
         ) {
+            // Top Console Header (Always shows live status message!)
             Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compact) 26.dp else 34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(PanelSurface)
+                    .border(1.dp, PanelBorder, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "BPM-DSK STUDIO PRO",
-                        color = Color(0xFFFFC247),
-                        fontSize = if (compact) 15.sp else 23.sp,
-                        fontWeight = FontWeight.Black,
-                        maxLines = 1
-                    )
-                    Text(
-                        if (compact) "DOUBLE DECK · JUCE 9" else "JUCE 9 · Double Deck Android",
-                        color = Color.LightGray,
-                        fontSize = if (compact) 9.sp else 12.sp,
-                        maxLines = 1
-                    )
+                Text(
+                    "BPM-DSK STUDIO PRO",
+                    color = DeckAAccent,
+                    fontSize = if (compact) 11.sp else 14.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
+                )
+                Box(Modifier.width(1.dp).height(14.dp).background(PanelBorder))
+                Text(
+                    status,
+                    color = Color(0xFFD5E1EC),
+                    fontSize = if (compact) 9.sp else 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!compact) {
+                    Text(engineVersion, color = Color(0xFF7D8FA3), fontSize = 9.sp, maxLines = 1)
                 }
-                if (compact) {
-                    CompactHeaderAction("INIT", onClick = {
-                        val (version, message) = onInitializeEngine()
-                        engineReady = !version.startsWith("Échec") && message.startsWith("Moteur audio prêt")
-                        status = when {
-                            version.startsWith("Échec") -> version
-                            message.isNotBlank() -> message
-                            else -> version
-                        }
-                    }, accent = Color(0xFFFFC247))
-                    Spacer(Modifier.width(4.dp))
-                    CompactHeaderAction("LOGS", onClick = {
+                MiniPillButton(
+                    label = if (engineReady) "AUDIO OK" else "INIT AUDIO",
+                    active = engineReady,
+                    accent = if (engineReady) Color(0xFF2ECC71) else DeckAAccent,
+                    height = if (compact) 20.dp else 24.dp,
+                    onClick = { scope.launch { ensureEngineReady() } }
+                )
+                MiniPillButton(
+                    label = "LOGS",
+                    active = false,
+                    accent = DeckBAccent,
+                    height = if (compact) 20.dp else 24.dp,
+                    onClick = {
                         journalContent = readJournal()
                         showJournal = true
-                    }, accent = Color(0xFF42D6C5))
-                } else {
-                    Text("ENGINE 0.5", color = Color(0xFF42D6C5), fontWeight = FontWeight.Bold)
-                }
+                    }
+                )
             }
 
-            if (!compact) {
-                Text(engineVersion, color = Color.LightGray, fontSize = 11.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        val (version, message) = onInitializeEngine()
-                        engineReady = !version.startsWith("Échec") && message.startsWith("Moteur audio prêt")
-                        status = when {
-                            version.startsWith("Échec") -> version
-                            message.isNotBlank() -> message
-                            else -> version
-                        }
-                    }, modifier = Modifier.weight(1.4f)) { Text("INITIALISER LE MOTEUR AUDIO") }
-                    OutlinedButton(onClick = {
-                        journalContent = readJournal()
-                        showJournal = true
-                    }, modifier = Modifier.weight(1f)) { Text("JOURNAL LOGS") }
-                }
-            }
-
+            // Upper Pro Console: DECK A | MIXER CENTRAL | DECK B
             Row(
-                Modifier.weight(1f).fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 12.dp)
+                modifier = Modifier
+                    .weight(0.58f)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)
             ) {
                 DeckPanel(
-                    modifier = Modifier.weight(1f),
                     title = "DECK A",
-                    fileName = deckAName,
-                    loaded = deckALoaded,
-                    playing = deckAPlaying,
-                    positionSeconds = deckAPosition,
-                    durationSeconds = deckADuration,
-                    onSeek = { value -> AudioBridge.nativeSeekDeck(0, value.toDouble()); deckAPosition = value },
-                    accent = Color(0xFFFFC247),
+                    state = deckA,
+                    accent = DeckAAccent,
                     compact = compact,
+                    onSeek = { value ->
+                        if (engineReady) AudioBridge.nativeSeekDeck(0, value.toDouble())
+                        deckA = deckA.copy(positionSeconds = value)
+                    },
                     onLoad = {
                         selectingDeck = 0
                         filePicker.launch(arrayOf("audio/*"))
                     },
-                    onPlay = {
-                        val error = AudioBridge.nativePlayDeck(0)
-                        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck A : ${error.ifBlank { "OK" }}")
-                        if (error.isBlank()) {
-                            deckAPlaying = true
-                            onStartPlaybackService(0, deckAName)
-                            status = "Deck A en lecture."
-                        } else status = "Deck A : $error"
-                    },
-                    onPause = {
-                        AudioBridge.nativePauseDeck(0)
-                        DiagnosticJournal.write("INFO", "PAUSE Deck A.")
-                        deckAPlaying = false
-                        onStopPlaybackServiceIfIdle()
-                        status = "Deck A en pause."
-                    },
-                    onStop = {
-                        AudioBridge.nativeStopDeck(0)
-                        DiagnosticJournal.write("INFO", "STOP Deck A.")
-                        deckAPlaying = false
-                        onStopPlaybackServiceIfIdle()
-                        status = "Deck A arrêté."
-                    }
+                    onPlay = { handleDeckPlay(0) },
+                    onPause = { handleDeckPause(0) },
+                    onStop = { handleDeckStop(0) },
+                    onCue = { handleDeckCue(0) },
+                    onCup = { handleDeckCup(0) },
+                    modifier = Modifier.weight(1f)
                 )
-                DeckPanel(
-                    modifier = Modifier.weight(1f),
-                    title = "DECK B",
-                    fileName = deckBName,
-                    loaded = deckBLoaded,
-                    playing = deckBPlaying,
-                    positionSeconds = deckBPosition,
-                    durationSeconds = deckBDuration,
-                    onSeek = { value -> AudioBridge.nativeSeekDeck(1, value.toDouble()); deckBPosition = value },
-                    accent = Color(0xFF42D6C5),
+
+                MixerPanel(
+                    state = mixerState,
                     compact = compact,
+                    onDeckAVolumeChange = { v ->
+                        mixerState = mixerState.copy(deckAVolume = v)
+                        if (engineReady) AudioBridge.nativeSetDeckVolume(0, v)
+                    },
+                    onDeckBVolumeChange = { v ->
+                        mixerState = mixerState.copy(deckBVolume = v)
+                        if (engineReady) AudioBridge.nativeSetDeckVolume(1, v)
+                    },
+                    onMasterVolumeChange = { v ->
+                        mixerState = mixerState.copy(masterVolume = v)
+                        if (engineReady) AudioBridge.nativeSetMasterVolume(v)
+                    },
+                    onCrossfaderChange = { x ->
+                        mixerState = mixerState.copy(crossfader = x, autoFadeActive = false)
+                        if (engineReady) AudioBridge.nativeSetCrossfader(x)
+                    },
+                    onAutoFadeTo = { target ->
+                        if (engineReady) {
+                            AudioBridge.nativeTriggerAutoFade(target, 3.0f)
+                            mixerState = mixerState.copy(autoFadeActive = true)
+                            status = "Auto Fade vers Deck ${if (target < 0.5f) "A" else "B"} (3s)."
+                        } else {
+                            status = "Initialisez le moteur audio pour utiliser Auto Fade."
+                        }
+                    },
+                    onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
+                    onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },
+                    onResetEq = { handleResetEq() },
+                    modifier = Modifier.width(if (compact) 204.dp else 268.dp)
+                )
+
+                DeckPanel(
+                    title = "DECK B",
+                    state = deckB,
+                    accent = DeckBAccent,
+                    compact = compact,
+                    onSeek = { value ->
+                        if (engineReady) AudioBridge.nativeSeekDeck(1, value.toDouble())
+                        deckB = deckB.copy(positionSeconds = value)
+                    },
                     onLoad = {
                         selectingDeck = 1
                         filePicker.launch(arrayOf("audio/*"))
                     },
-                    onPlay = {
-                        val error = AudioBridge.nativePlayDeck(1)
-                        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck B : ${error.ifBlank { "OK" }}")
-                        if (error.isBlank()) {
-                            deckBPlaying = true
-                            onStartPlaybackService(1, deckBName)
-                            status = "Deck B en lecture."
-                        } else status = "Deck B : $error"
-                    },
-                    onPause = {
-                        AudioBridge.nativePauseDeck(1)
-                        DiagnosticJournal.write("INFO", "PAUSE Deck B.")
-                        deckBPlaying = false
-                        onStopPlaybackServiceIfIdle()
-                        status = "Deck B en pause."
-                    },
-                    onStop = {
-                        AudioBridge.nativeStopDeck(1)
-                        DiagnosticJournal.write("INFO", "STOP Deck B.")
-                        deckBPlaying = false
-                        onStopPlaybackServiceIfIdle()
-                        status = "Deck B arrêté."
-                    }
+                    onPlay = { handleDeckPlay(1) },
+                    onPause = { handleDeckPause(1) },
+                    onStop = { handleDeckStop(1) },
+                    onCue = { handleDeckCue(1) },
+                    onCup = { handleDeckCup(1) },
+                    modifier = Modifier.weight(1f)
                 )
             }
 
+            // Lower Independent Dual-Pane Modular Workspace
             WorkspaceArea(
                 playlist = playlist,
+                deckAEq = mixerState.deckAEq,
+                deckBEq = mixerState.deckBEq,
                 compact = compact,
                 onMoveTrack = { uri, direction ->
                     val reordered = movePlaylistTrack(uri, direction)
@@ -446,65 +632,35 @@ private fun DeckStudioScreen(
                     playlist.addAll(reordered)
                     reordered
                 },
-                onLoadTrack = { track, deckIndex -> loadPlaylistItem(track, deckIndex) },
+                onLoadTrack = { track, deckIndex ->
+                    loadAudioAsync(deckIndex, addToPlaylistUri = null) { loadPlaylistTrack(track.uri, deckIndex) }
+                },
                 onRemoveTrack = { uri ->
                     val updated = removePlaylistTrack(uri)
                     playlist.clear()
                     playlist.addAll(updated)
                     updated
                 },
-                onStatus = { status = it }
+                onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
+                onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },
+                onResetEq = { handleResetEq() },
+                onStatus = { status = it },
+                modifier = Modifier.weight(0.42f)
             )
-
-            Card(
-                Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(Modifier.padding(
-                    horizontal = if (compact) 10.dp else 18.dp,
-                    vertical = if (compact) 2.dp else 10.dp
-                )) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("CROSSFADER", color = Color(0xFFFFC247), fontWeight = FontWeight.Bold, fontSize = if (compact) 10.sp else 14.sp)
-                        Text("A                                      B", color = Color.LightGray, fontSize = if (compact) 9.sp else 12.sp)
-                    }
-                    Slider(
-                        value = crossfader,
-                        onValueChange = {
-                            crossfader = it
-                            if (engineReady) {
-                                AudioBridge.nativeSetCrossfader(it)
-                                DiagnosticJournal.write("DEBUG", "Crossfader=$it")
-                            } else {
-                                DiagnosticJournal.write("WARN", "Crossfader ignoré : moteur non initialisé.")
-                            }
-                        },
-                        modifier = Modifier.height(if (compact) 28.dp else 40.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color(0xFFFFC247),
-                            activeTrackColor = Color(0xFFFFC247),
-                            inactiveTrackColor = Color.DarkGray
-                        )
-                    )
-                }
-            }
-            if (!compact) {
-                Text(status, color = Color.LightGray, fontSize = 12.sp, maxLines = 2)
-            }
         }
     }
 
     if (showJournal) {
         AlertDialog(
             onDismissRequest = { showJournal = false },
-            title = { Text("JOURNAL DES LOGS") },
+            title = { Text("JOURNAL DE DIAGNOSTIC") },
             text = {
                 Text(
                     journalContent.ifBlank { "Aucun événement enregistré." },
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp,
                     color = Color(0xFFD5E1E8),
-                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
                 )
             },
             confirmButton = {
@@ -512,145 +668,188 @@ private fun DeckStudioScreen(
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = copyJournal) { Text("COPIER LE JOURNAL") }
+                    TextButton(onClick = copyJournal) { Text("COPIER") }
                     TextButton(onClick = {
                         clearJournal()
                         journalContent = readJournal()
                     }) { Text("EFFACER") }
                 }
             },
-            containerColor = Color(0xFF1A2029),
-            titleContentColor = Color(0xFFFFC247),
+            containerColor = PanelSurface,
+            titleContentColor = DeckAAccent,
             textContentColor = Color.White
         )
     }
 }
 
 @Composable
-private fun CompactHeaderAction(
-    label: String,
-    onClick: () -> Unit,
-    accent: Color
-) {
-    Box(
-        modifier = Modifier
-            .width(48.dp)
-            .height(30.dp)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(7.dp))
-            .background(accent.copy(alpha = 0.16f))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(label, color = accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
 private fun DeckPanel(
-    modifier: Modifier,
     title: String,
-    fileName: String,
-    loaded: Boolean,
-    playing: Boolean,
-    positionSeconds: Float,
-    durationSeconds: Float,
-    onSeek: (Float) -> Unit,
+    state: DeckUiState,
     accent: Color,
     compact: Boolean,
+    onSeek: (Float) -> Unit,
     onLoad: () -> Unit,
     onPlay: () -> Unit,
     onPause: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onCue: () -> Unit,
+    onCup: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Card(
-        modifier = modifier.fillMaxHeight(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(10.dp))
+            .background(PanelSurface)
+            .border(1.dp, if (state.playing) accent.copy(alpha = 0.65f) else PanelBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = if (compact) 7.dp else 12.dp, vertical = if (compact) 5.dp else 9.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp)
     ) {
-        if (compact) {
-            Column(
-                Modifier.fillMaxSize().padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, color = accent, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                    Text(
-                        if (playing) "PLAY" else if (loaded) "READY" else "EMPTY",
-                        color = if (playing) Color(0xFF42D6C5) else Color.LightGray,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Text(
-                    fileName,
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatDeckTime(positionSeconds), color = Color.LightGray, fontSize = 8.sp)
-                    Text(formatDeckTime(durationSeconds), color = Color.LightGray, fontSize = 8.sp)
-                }
-                Slider(value = positionSeconds.coerceIn(0f, durationSeconds.coerceAtLeast(0.01f)), onValueChange = onSeek, valueRange = 0f..durationSeconds.coerceAtLeast(0.01f), enabled = loaded && durationSeconds > 0f, modifier = Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    CompactDeckAction("LOAD", accent, true, onLoad, Modifier.weight(1f))
-                    CompactDeckAction("PLAY", accent, loaded && !playing, onPlay, Modifier.weight(1f))
-                    CompactDeckAction("PAUSE", accent, playing, onPause, Modifier.weight(1f))
-                    CompactDeckAction("STOP", accent, loaded, onStop, Modifier.weight(1f))
-                }
+        // Deck Header + Status Badge
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                title,
+                color = accent,
+                fontSize = if (compact) 11.sp else 15.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.6.sp
+            )
+            val statusLabel = when {
+                state.loading -> "LOAD…"
+                state.playing -> "PLAY"
+                state.loaded -> "READY"
+                else -> "EMPTY"
             }
-        } else {
-            Column(
-                Modifier.fillMaxSize().padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (state.playing) accent.copy(alpha = 0.22f) else PanelElevated)
+                    .border(1.dp, if (state.playing) accent else PanelBorder, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
             ) {
-                Text(title, color = accent, fontSize = 20.sp, fontWeight = FontWeight.Black)
                 Text(
-                    if (playing) "LECTURE" else if (loaded) "PRÊT" else "VIDE",
-                    color = if (playing) Color(0xFF42D6C5) else Color.LightGray,
-                    fontSize = 11.sp,
+                    statusLabel,
+                    color = if (state.playing) accent else Color(0xFF9FB0C2),
+                    fontSize = if (compact) 7.sp else 9.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Text(fileName, color = Color.White, fontSize = 13.sp, maxLines = 2, minLines = 2)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(formatDeckTime(positionSeconds), color = Color.LightGray, fontSize = 11.sp)
-                    Text(formatDeckTime(durationSeconds), color = Color.LightGray, fontSize = 11.sp)
-                }
-                Slider(value = positionSeconds.coerceIn(0f, durationSeconds.coerceAtLeast(0.01f)), onValueChange = onSeek, valueRange = 0f..durationSeconds.coerceAtLeast(0.01f), enabled = loaded && durationSeconds > 0f)
-                Spacer(Modifier.weight(1f))
-                Button(onClick = onLoad, modifier = Modifier.fillMaxWidth()) { Text("CHARGER AUDIO") }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(onClick = onPlay, enabled = loaded && !playing, modifier = Modifier.weight(1f)) { Text("PLAY") }
-                    OutlinedButton(onClick = onPause, enabled = playing, modifier = Modifier.weight(1f)) { Text("PAUSE") }
-                    OutlinedButton(onClick = onStop, enabled = loaded, modifier = Modifier.weight(1f)) { Text("STOP") }
-                }
             }
+        }
+
+        // BPM Studio inspired dark LCD screen (track title + timers + cue indicator)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF0A0E14))
+                .border(1.dp, Color(0xFF232D3B), RoundedCornerShape(6.dp))
+                .padding(horizontal = 7.dp, vertical = if (compact) 4.dp else 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                state.fileName,
+                color = Color.White,
+                fontSize = if (compact) 9.sp else 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${DjConsoleMath.formatDeckTime(state.positionSeconds)} / ${DjConsoleMath.formatDeckTime(state.durationSeconds)}",
+                    color = accent,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = if (compact) 9.sp else 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "CUE ${DjConsoleMath.formatDeckTime(state.cueSeconds)}",
+                    color = if (state.cueSeconds > 0f) DangerAccent else Color(0xFF6B7B8C),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = if (compact) 8.sp else 10.sp
+                )
+            }
+        }
+
+        // Custom Seek Bar with Cue Point tick mark
+        DjHorizontalSlider(
+            value = state.positionSeconds.coerceIn(0f, state.durationSeconds.coerceAtLeast(0.01f)),
+            valueRange = 0f..state.durationSeconds.coerceAtLeast(0.01f),
+            accent = accent,
+            markerValue = if (state.loaded) state.cueSeconds else null,
+            enabled = state.loaded && state.durationSeconds > 0f,
+            onValueChange = onSeek,
+            modifier = Modifier.fillMaxWidth().height(if (compact) 18.dp else 24.dp)
+        )
+
+        Spacer(Modifier.weight(1f))
+
+        // Row 1: LOAD | CUE | CUP
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            DeckPadButton("LOAD", accent, enabled = !state.loading, highlighted = false, compact = compact, onClick = onLoad, modifier = Modifier.weight(1f))
+            DeckPadButton("CUE", DangerAccent, enabled = state.loaded && !state.loading, highlighted = state.cueSeconds > 0f, compact = compact, onClick = onCue, modifier = Modifier.weight(1f))
+            DeckPadButton("CUP", accent, enabled = state.loaded && !state.loading, highlighted = false, compact = compact, onClick = onCup, modifier = Modifier.weight(1f))
+        }
+
+        // Row 2: PLAY | PAUSE | STOP
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            DeckPadButton("PLAY", Color(0xFF2ECC71), enabled = state.loaded && !state.playing && !state.loading, highlighted = state.playing, compact = compact, onClick = onPlay, modifier = Modifier.weight(1f))
+            DeckPadButton("PAUSE", accent, enabled = state.playing, highlighted = false, compact = compact, onClick = onPause, modifier = Modifier.weight(1f))
+            DeckPadButton("STOP", Color(0xFFB8C5D4), enabled = state.loaded && !state.loading, highlighted = false, compact = compact, onClick = onStop, modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun CompactDeckAction(
+private fun DeckPadButton(
     label: String,
     accent: Color,
     enabled: Boolean,
+    highlighted: Boolean,
+    compact: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val bg = when {
+        highlighted -> accent.copy(alpha = 0.30f)
+        enabled -> accent.copy(alpha = 0.14f)
+        else -> Color(0xFF1A212B)
+    }
+    val border = when {
+        highlighted -> accent
+        enabled -> accent.copy(alpha = 0.45f)
+        else -> Color(0xFF26303D)
+    }
     Box(
         modifier = modifier
-            .height(30.dp)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-            .background(if (enabled) accent.copy(alpha = 0.16f) else Color.DarkGray.copy(alpha = 0.45f))
+            .height(if (compact) 26.dp else 34.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(6.dp))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = if (enabled) accent else Color.Gray, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+        Text(
+            label,
+            color = if (enabled || highlighted) accent else Color(0xFF5A6878),
+            fontSize = if (compact) 8.sp else 11.sp,
+            fontWeight = FontWeight.Black,
+            maxLines = 1
+        )
     }
-}
-
-
-private fun formatDeckTime(seconds: Float): String {
-    val total = seconds.toInt().coerceAtLeast(0)
-    return "%02d:%02d".format(total / 60, total % 60)
 }

@@ -18,19 +18,25 @@ import com.dskilushang.bpmdskstudio.diagnostics.DiagnosticJournal
 
 /**
  * Owns the Android media session while JUCE performs all decoding and mixing.
- * The session exposes the active deck to lock-screen and notification controls.
+ * Stopping this foreground service when decks are idle does NOT shut down the
+ * native JUCE audio device, avoiding audio dropouts on pause/resume.
  */
 class AudioPlaybackService : Service() {
     private var mediaSession: MediaSession? = null
     private var sessionActivityIntent: PendingIntent? = null
     private var activeDeck = 0
     private var activeTitle = "BPM-DSK Studio Pro"
+    private var lastNotifiedPlaying: Boolean? = null
+    private var lastNotifiedDeck: Int? = null
+    private var lastNotifiedTitle: String? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private val refreshTask = object : Runnable {
         override fun run() {
-            refreshPlaybackState()
-            updateNotification()
+            if (AudioBridge.isSubsystemInitialized()) {
+                refreshPlaybackState()
+                updateNotificationIfChanged()
+            }
             handler.postDelayed(this, 1000)
         }
     }
@@ -44,7 +50,12 @@ class AudioPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        when (intent.action) {
             ACTION_STOP -> {
                 DiagnosticJournal.write("INFO", "Arrêt demandé pour AudioPlaybackService.")
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -52,23 +63,29 @@ class AudioPlaybackService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_MEDIA_PLAY_PAUSE -> {
-                if (AudioBridge.nativeIsDeckPlaying(activeDeck)) pauseActiveDeck() else playActiveDeck()
+                if (AudioBridge.isSubsystemInitialized()) {
+                    if (AudioBridge.nativeIsDeckPlaying(activeDeck)) pauseActiveDeck() else playActiveDeck()
+                }
             }
             ACTION_MEDIA_STOP -> {
-                AudioBridge.nativeStopDeck(activeDeck)
-                refreshPlaybackState()
-                updateNotification()
+                if (AudioBridge.isSubsystemInitialized()) {
+                    AudioBridge.nativeStopDeck(activeDeck)
+                    refreshPlaybackState()
+                    updateNotificationIfChanged(force = true)
+                    stopForegroundIfBothDecksIdle()
+                }
             }
             else -> {
-                activeDeck = intent?.getIntExtra(EXTRA_DECK_INDEX, activeDeck)?.coerceIn(0, 1) ?: activeDeck
-                activeTitle = intent?.getStringExtra(EXTRA_TRACK_TITLE)?.takeIf { it.isNotBlank() } ?: activeTitle
+                activeDeck = intent.getIntExtra(EXTRA_DECK_INDEX, activeDeck).coerceIn(0, 1)
+                activeTitle = intent.getStringExtra(EXTRA_TRACK_TITLE)?.takeIf { it.isNotBlank() } ?: activeTitle
                 publishMetadata()
                 startForeground(NOTIFICATION_ID, buildNotification())
+                recordNotifiedState()
                 refreshPlaybackState()
-                DiagnosticJournal.write("INFO", "Service mediaPlayback au premier plan avec session média · Deck ${if (activeDeck == 0) "A" else "B"}.")
+                DiagnosticJournal.write("INFO", "Service mediaPlayback au premier plan · Deck ${if (activeDeck == 0) "A" else "B"}.")
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun createMediaSession() {
@@ -78,11 +95,14 @@ class AudioPlaybackService : Service() {
             override fun onPlay() = playActiveDeck()
             override fun onPause() = pauseActiveDeck()
             override fun onStop() {
+                if (!AudioBridge.isSubsystemInitialized()) return
                 AudioBridge.nativeStopDeck(activeDeck)
                 refreshPlaybackState()
-                updateNotification()
+                updateNotificationIfChanged(force = true)
+                stopForegroundIfBothDecksIdle()
             }
             override fun onSeekTo(pos: Long) {
+                if (!AudioBridge.isSubsystemInitialized()) return
                 AudioBridge.nativeSeekDeck(activeDeck, pos.coerceAtLeast(0L) / 1000.0)
                 refreshPlaybackState()
             }
@@ -102,45 +122,86 @@ class AudioPlaybackService : Service() {
     }
 
     private fun publishMetadata() {
+        val durationMs = if (AudioBridge.isSubsystemInitialized()) {
+            (AudioBridge.nativeGetDeckDurationSeconds(activeDeck) * 1000.0).toLong().coerceAtLeast(0L)
+        } else {
+            0L
+        }
         mediaSession?.setMetadata(
             MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, activeTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, "BPM-DSK Studio Pro · Deck ${if (activeDeck == 0) "A" else "B"}")
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, (AudioBridge.nativeGetDeckDurationSeconds(activeDeck) * 1000.0).toLong())
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
                 .build()
         )
     }
 
     private fun playActiveDeck() {
+        if (!AudioBridge.isSubsystemInitialized()) return
         val error = AudioBridge.nativePlayDeck(activeDeck)
         if (error.isNotBlank()) DiagnosticJournal.write("ERROR", "MediaSession PLAY : $error")
         refreshPlaybackState()
-        updateNotification()
+        updateNotificationIfChanged(force = true)
     }
 
     private fun pauseActiveDeck() {
+        if (!AudioBridge.isSubsystemInitialized()) return
         AudioBridge.nativePauseDeck(activeDeck)
         refreshPlaybackState()
-        updateNotification()
+        updateNotificationIfChanged(force = true)
+        stopForegroundIfBothDecksIdle()
+    }
+
+    private fun stopForegroundIfBothDecksIdle() {
+        if (!AudioBridge.isSubsystemInitialized()) return
+        val deckAPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(0) }.getOrDefault(false)
+        val deckBPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(1) }.getOrDefault(false)
+        if (!deckAPlaying && !deckBPlaying) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun refreshPlaybackState() {
+        if (!AudioBridge.isSubsystemInitialized()) return
         val playing = AudioBridge.nativeIsDeckPlaying(activeDeck)
-        val position = (AudioBridge.nativeGetDeckPositionSeconds(activeDeck) * 1000.0).toLong()
+        val position = (AudioBridge.nativeGetDeckPositionSeconds(activeDeck) * 1000.0).toLong().coerceAtLeast(0L)
         val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP or PlaybackState.ACTION_SEEK_TO
         val state = if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
         mediaSession?.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(actions)
-                .setState(state, position, 1.0f)
+                .setState(state, position, if (playing) 1.0f else 0.0f)
                 .build()
         )
     }
 
-    private fun updateNotification() {
+    private fun currentPlayingState(): Boolean =
+        if (AudioBridge.isSubsystemInitialized()) {
+            runCatching { AudioBridge.nativeIsDeckPlaying(activeDeck) }.getOrDefault(false)
+        } else {
+            false
+        }
+
+    private fun recordNotifiedState() {
+        lastNotifiedPlaying = currentPlayingState()
+        lastNotifiedDeck = activeDeck
+        lastNotifiedTitle = activeTitle
+    }
+
+    private fun updateNotificationIfChanged(force: Boolean = false) {
+        val playing = currentPlayingState()
+        if (!force &&
+            lastNotifiedPlaying == playing &&
+            lastNotifiedDeck == activeDeck &&
+            lastNotifiedTitle == activeTitle
+        ) {
+            return
+        }
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, buildNotification())
+        recordNotifiedState()
     }
 
     private fun mediaActionIntent(action: String, requestCode: Int): PendingIntent {
@@ -152,7 +213,7 @@ class AudioPlaybackService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val playing = runCatching { AudioBridge.nativeIsDeckPlaying(activeDeck) }.getOrDefault(false)
+        val playing = currentPlayingState()
         val toggleTitle = if (playing) "Pause" else "Lecture"
         val toggleIcon = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -167,7 +228,7 @@ class AudioPlaybackService : Service() {
             .setContentText("BPM-DSK Studio Pro · Deck ${if (activeDeck == 0) "A" else "B"}")
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setOngoing(true)
+            .setOngoing(playing)
             .setContentIntent(sessionActivityIntent)
             .addAction(Notification.Action.Builder(toggleIcon, toggleTitle, mediaActionIntent(ACTION_MEDIA_PLAY_PAUSE, 1)).build())
             .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Arrêter", mediaActionIntent(ACTION_MEDIA_STOP, 2)).build())
@@ -184,9 +245,7 @@ class AudioPlaybackService : Service() {
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
-        runCatching { AudioBridge.nativeShutdown() }
-            .onSuccess { DiagnosticJournal.write("INFO", "Moteur JUCE arrêté à la fermeture du service.") }
-            .onFailure { DiagnosticJournal.write("ERROR", "Échec arrêt JUCE depuis service : ${it.message}") }
+        DiagnosticJournal.write("INFO", "AudioPlaybackService arrêté (moteur JUCE conservé actif).")
         super.onDestroy()
     }
 
