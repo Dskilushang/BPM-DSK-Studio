@@ -37,7 +37,7 @@ internal fun WorkspaceArea(
     var rightModule by remember { mutableStateOf<WorkspaceModule?>(WorkspaceModule.SAMPLES) }
 
     Row(
-        modifier = Modifier.fillMaxWidth().height(if (compact) 108.dp else 158.dp),
+        modifier = Modifier.fillMaxWidth().height(if (compact) 82.dp else 158.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (leftModule != null) {
