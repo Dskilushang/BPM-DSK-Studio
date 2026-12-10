@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
                             MusicLibraryStore(this).addToPlaylist(uri, title)
                         },
                         removePlaylistTrack = { uri -> MusicLibraryStore(this).removeFromPlaylist(uri) },
+                        loadPlaylistTrack = { uri, deck -> copyAudioToCache(Uri.parse(uri), deck) },
                         readJournal = { DiagnosticJournal.read() },
                         clearJournal = { DiagnosticJournal.clear() },
                         copyJournal = {
@@ -169,6 +170,7 @@ private fun DeckStudioScreen(
     loadSavedPlaylist: () -> List<PlaylistTrack>,
     addPlaylistTrack: (Uri, String) -> List<PlaylistTrack>,
     removePlaylistTrack: (String) -> List<PlaylistTrack>,
+    loadPlaylistTrack: (String, Int) -> Pair<String, String>,
     readJournal: () -> String,
     clearJournal: () -> Unit,
     copyJournal: () -> Unit
@@ -190,6 +192,39 @@ private fun DeckStudioScreen(
     var showJournal by remember { mutableStateOf(false) }
     var journalContent by remember { mutableStateOf("") }
     val playlist = remember { mutableStateListOf<PlaylistTrack>().apply { addAll(loadSavedPlaylist()) } }
+
+    fun loadPlaylistItem(track: PlaylistTrack, deckIndex: Int) {
+        runCatching {
+            if (!engineReady || !AudioBridge.nativeIsAudioRunning()) {
+                val (version, message) = onInitializeEngine()
+                engineReady = !version.startsWith("Échec") &&
+                    message.startsWith("Moteur audio prêt") &&
+                    AudioBridge.nativeIsAudioRunning()
+                if (!engineReady) error(version.ifBlank { message.ifBlank { "Le moteur audio n'a pas pu démarrer." } })
+            }
+            val (path, name) = loadPlaylistTrack(track.uri, deckIndex)
+            val error = AudioBridge.nativeLoadDeck(deckIndex, path)
+            if (error.isNotBlank()) error("Deck ${if (deckIndex == 0) "A" else "B"} : $error")
+            if (deckIndex == 0) {
+                deckAName = name
+                deckALoaded = true
+                deckAPlaying = false
+                deckAPosition = 0f
+                deckADuration = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
+            } else {
+                deckBName = name
+                deckBLoaded = true
+                deckBPlaying = false
+                deckBPosition = 0f
+                deckBDuration = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
+            }
+            status = "\"$name\" chargé dans le Deck ${if (deckIndex == 0) "A" else "B"}."
+            DiagnosticJournal.write("INFO", "Playlist : chargement de ${track.uri} dans Deck $deckIndex.")
+        }.onFailure {
+            status = "Impossible de charger ce titre : ${it.message.orEmpty()}"
+            DiagnosticJournal.write("ERROR", "Échec chargement depuis Playlist : ${it.javaClass.name}: ${it.message}")
+        }
+    }
 
     LaunchedEffect(deckAPlaying, deckBPlaying, deckALoaded, deckBLoaded) {
         while (deckAPlaying || deckBPlaying) {
@@ -416,6 +451,12 @@ private fun DeckStudioScreen(
                             playlist.forEachIndexed { index, track ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text("${index + 1}. ${track.title}", color = Color.White, fontSize = 9.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { loadPlaylistItem(track, 0) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                                        Text("A", color = Color(0xFFFFC247), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(onClick = { loadPlaylistItem(track, 1) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                                        Text("B", color = Color(0xFF42D6C5), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                    }
                                     TextButton(onClick = {
                                         playlist.clear()
                                         playlist.addAll(removePlaylistTrack(track.uri))
