@@ -2,7 +2,9 @@
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -10,12 +12,20 @@
 
 class AudioEngine final : private juce::AudioSource {
 public:
+    static constexpr int kNumSamplePads = 9;
+
     enum class FadeCurve : int {
         Linear = 0,
         Smooth = 1,
         SharpCut = 2,
         ConstantPower = 3,
         SCurve = 4
+    };
+
+    enum class SampleTriggerMode : int {
+        OneShot = 0,
+        Hold = 1,
+        Loop = 2
     };
 
     AudioEngine() = default;
@@ -50,6 +60,21 @@ public:
     void setMasterVolume(float volume) noexcept;
     void setDeckEq(int deckIndex, int band, float gainDb) noexcept;
 
+    // 9-Pad Independent Sample Player (lock-free, allocation-free audio playback)
+    std::string loadSamplePadFromBytes(int padIndex, const void* data, std::size_t sizeBytes);
+    void unloadSamplePad(int padIndex);
+    std::string triggerSamplePad(int padIndex);
+    void releaseSamplePad(int padIndex) noexcept;
+    void stopSamplePad(int padIndex) noexcept;
+    void stopAllSamplePads() noexcept;
+    void setSamplePadVolume(int padIndex, float volume) noexcept;
+    void setSamplePadMode(int padIndex, int mode) noexcept;
+    bool isSamplePadLoaded(int padIndex) const noexcept;
+    bool isSamplePadPlaying(int padIndex) const noexcept;
+    int getSamplePadsPlayingMask() const noexcept;
+    double getSamplePadDurationSeconds(int padIndex) const noexcept;
+    bool isAnySamplePadPlaying() const noexcept;
+
     float getDeckLevel(int deckIndex) const noexcept;
     float getMasterLevel() const noexcept;
 
@@ -62,6 +87,7 @@ public:
     void shutdown();
 
     static void evaluateFadeCurve(int curveMode, float x, float& outGainA, float& outGainB) noexcept;
+    static float softClipMasterSample(float x) noexcept;
 
 private:
     struct DeckChannel {
@@ -84,13 +110,42 @@ private:
         std::atomic<double> cuePositionSeconds{0.0};
     };
 
+    struct SampleBufferSlot {
+        juce::AudioBuffer<float> buffer;
+        int numSamples{0};
+        double sampleRate{44100.0};
+    };
+
+    struct SamplePadChannel {
+        SampleBufferSlot slots[2];
+        std::atomic<int> activeSlot{-1};
+        std::atomic<int> audioReadingSlot{-1};
+        std::atomic<float> volume{0.85F};
+        std::atomic<int> triggerMode{static_cast<int>(SampleTriggerMode::OneShot)};
+        std::atomic<int> pendingCommand{0}; // 1 = Trigger, 2 = Stop
+        std::atomic<std::uint64_t> commandSeq{0};
+        std::atomic<bool> playingState{false};
+        std::atomic<double> durationSeconds{0.0};
+
+        // Audio-thread-only state (zero locks, zero allocations)
+        std::uint64_t appliedCommandSeq{0};
+        bool playing{false};
+        bool fadingOut{false};
+        double readPosition{0.0};
+        float envelopeGain{0.0F};
+        float smoothedVolume{0.85F};
+        int playingSlot{-1};
+    };
+
     void ensureAudioOutput();
     DeckChannel& deckFor(int deckIndex) noexcept;
     const DeckChannel& deckFor(int deckIndex) const noexcept;
+    static bool isValidPadIndex(int padIndex) noexcept;
     static bool isAtEndOfTrack(const juce::AudioTransportSource& transport) noexcept;
     static double clampCuePosition(double candidateSeconds, double durationSeconds) noexcept;
     void updateDeckEqIfNeeded(DeckChannel& deck, double sampleRate) noexcept;
     void processDeckChunk(DeckChannel& deck, int numSamples, double sampleRate, float smoothAlpha, float& peakOut) noexcept;
+    void mixSamplePadsIntoChunk(int numSamples, double outputSampleRate, float smoothAlpha) noexcept;
 
     void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
     void releaseResources() override;
@@ -103,6 +158,8 @@ private:
     juce::TimeSliceThread readAheadThread{"BPM-DSK Deck Read Ahead"};
     DeckChannel deckA;
     DeckChannel deckB;
+    std::array<SamplePadChannel, kNumSamplePads> samplePads;
+    juce::AudioBuffer<float> sampleMixBuffer;
 
     std::atomic<double> currentSampleRate{44100.0};
     std::atomic<float> crossfader{0.5F};

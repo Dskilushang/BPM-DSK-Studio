@@ -212,6 +212,95 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsDeckPlaying(
     return getAudioEngine().isDeckPlaying(deckIndex) ? JNI_TRUE : JNI_FALSE;
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeLoadSamplePadBytes(
+    JNIEnv* env, jobject, jint padIndex, jbyteArray encodedBytes) {
+    if (encodedBytes == nullptr) {
+        return toJavaString(env, "Fichier audio vide.");
+    }
+    const jsize length = env->GetArrayLength(encodedBytes);
+    if (length <= 0) {
+        return toJavaString(env, "Fichier audio vide.");
+    }
+    jbyte* raw = env->GetByteArrayElements(encodedBytes, nullptr);
+    if (raw == nullptr) {
+        return toJavaString(env, "Impossible de lire les données audio en mémoire.");
+    }
+    const std::string err = getAudioEngine().loadSamplePadFromBytes(
+        padIndex,
+        raw,
+        static_cast<std::size_t>(length)
+    );
+    env->ReleaseByteArrayElements(encodedBytes, raw, JNI_ABORT);
+    return toJavaString(env, err);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeUnloadSamplePad(
+    JNIEnv*, jobject, jint padIndex) {
+    getAudioEngine().unloadSamplePad(padIndex);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeTriggerSamplePad(
+    JNIEnv* env, jobject, jint padIndex) {
+    return toJavaString(env, getAudioEngine().triggerSamplePad(padIndex));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeReleaseSamplePad(
+    JNIEnv*, jobject, jint padIndex) {
+    getAudioEngine().releaseSamplePad(padIndex);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeStopSamplePad(
+    JNIEnv*, jobject, jint padIndex) {
+    getAudioEngine().stopSamplePad(padIndex);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeStopAllSamplePads(
+    JNIEnv*, jobject) {
+    getAudioEngine().stopAllSamplePads();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetSamplePadVolume(
+    JNIEnv*, jobject, jint padIndex, jfloat volume) {
+    getAudioEngine().setSamplePadVolume(padIndex, volume);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetSamplePadMode(
+    JNIEnv*, jobject, jint padIndex, jint mode) {
+    getAudioEngine().setSamplePadMode(padIndex, mode);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsSamplePadLoaded(
+    JNIEnv*, jobject, jint padIndex) {
+    return getAudioEngine().isSamplePadLoaded(padIndex) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsSamplePadPlaying(
+    JNIEnv*, jobject, jint padIndex) {
+    return getAudioEngine().isSamplePadPlaying(padIndex) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetSamplePadsPlayingMask(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getSamplePadsPlayingMask();
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetSamplePadDurationSeconds(
+    JNIEnv*, jobject, jint padIndex) {
+    return getAudioEngine().getSamplePadDurationSeconds(padIndex);
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsAudioRunning(
     JNIEnv*, jobject) {

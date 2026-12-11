@@ -46,10 +46,12 @@ class MainActivity : ComponentActivity() {
     private val activeCacheFiles = arrayOfNulls<File>(2)
     private val cacheSlotCounters = intArrayOf(0, 0)
     private lateinit var libraryStore: MusicLibraryStore
+    private lateinit var samplePadStore: SamplePadStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         libraryStore = MusicLibraryStore(this)
+        samplePadStore = SamplePadStore(this)
         DiagnosticJournal.initialize(this)
         DiagnosticJournal.write("INFO", "MainActivity onCreate.")
         cleanupStaleDeckCacheIfIdle()
@@ -59,7 +61,7 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4202)
         }
 
-        val initializationMessage = "Prêt · Bibliothèque, Multi-Playlists & Auto Fader 5 courbes actifs."
+        val initializationMessage = "Prêt · Decks, Auto Fader 5 courbes, Bibliothèque & Sample Player 9 pads."
 
         setContent {
             MaterialTheme(
@@ -74,7 +76,10 @@ class MainActivity : ComponentActivity() {
                     DeckStudioScreen(
                         initializationMessage = initializationMessage,
                         libraryStore = libraryStore,
+                        samplePadStore = samplePadStore,
                         onTakePersistableRead = { uri -> takePersistableReadPermission(uri) },
+                        onIsUriAccessible = { uriStr -> AudioMetadataExtractor.isUriAccessible(this, uriStr) },
+                        onReadSampleBytes = { uri -> readSampleBytesFromUri(uri) },
                         onExtractMetadata = { uri -> AudioMetadataExtractor.extractTrack(this, uri) },
                         onRefreshLibraryIo = { libraryStore.refreshLibrary(this) },
                         onImportPlaylistJsonIo = { uri -> importPlaylistFromUri(uri) },
@@ -100,6 +105,26 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun readSampleBytesFromUri(uri: Uri): ByteArray {
+        val maxBytes = 32 * 1024 * 1024
+        contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Impossible d'ouvrir l'échantillon sélectionné." }
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16384)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    error("Échantillon trop volumineux (> 32 Mo) pour un Pad.")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
         }
     }
 
@@ -215,9 +240,10 @@ class MainActivity : ComponentActivity() {
         if (!AudioBridge.isSubsystemInitialized()) return
         val deckAPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(0) }.getOrDefault(false)
         val deckBPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(1) }.getOrDefault(false)
-        if (!deckAPlaying && !deckBPlaying) {
+        val samplesPlaying = runCatching { AudioBridge.nativeGetSamplePadsPlayingMask() != 0 }.getOrDefault(false)
+        if (!deckAPlaying && !deckBPlaying && !samplesPlaying) {
             stopService(Intent(this, AudioPlaybackService::class.java))
-            DiagnosticJournal.write("INFO", "Aucun Deck en lecture : arrêt du service mediaPlayback demandé.")
+            DiagnosticJournal.write("INFO", "Aucun Deck ni Sample en lecture : arrêt du service mediaPlayback demandé.")
         }
     }
 }
@@ -236,7 +262,10 @@ private data class DeckUiState(
 private fun DeckStudioScreen(
     initializationMessage: String,
     libraryStore: MusicLibraryStore,
+    samplePadStore: SamplePadStore,
     onTakePersistableRead: (Uri) -> Unit,
+    onIsUriAccessible: (String) -> Boolean,
+    onReadSampleBytes: (Uri) -> ByteArray,
     onExtractMetadata: (Uri) -> LibraryTrack,
     onRefreshLibraryIo: () -> LibraryRefreshReport,
     onImportPlaylistJsonIo: (Uri) -> PlaylistImportReport,
@@ -264,11 +293,25 @@ private fun DeckStudioScreen(
     var relinkTargetTrack by remember { mutableStateOf<LibraryTrack?>(null) }
     var pendingExportJson by remember { mutableStateOf<String?>(null) }
 
+    var samplePads by remember { mutableStateOf(samplePadStore.loadPads()) }
+    var selectingSamplePad by remember { mutableIntStateOf(0) }
+
+    var leftModule by remember { mutableStateOf<WorkspaceModule?>(WorkspaceModule.PLAYLIST) }
+    var rightModule by remember { mutableStateOf<WorkspaceModule?>(WorkspaceModule.LIBRARY) }
+    var mediaMenuOpen by remember { mutableStateOf(false) }
+    var windowMenuOpen by remember { mutableStateOf(false) }
+
     var selectingDeck by remember { mutableIntStateOf(0) }
     var showJournal by remember { mutableStateOf(false) }
     var journalContent by remember { mutableStateOf("") }
 
-    // Initial background availability check & metadata enrichment off UI thread
+    fun updatePadUi(padIndex: Int, transform: (SamplePadConfig) -> SamplePadConfig) {
+        samplePads = samplePads.mapIndexed { idx, pad ->
+            if (idx == padIndex) transform(pad).copy(padIndex = idx) else pad
+        }
+    }
+
+    // Initial background availability check for Library & restored 9 Sample Pads off UI thread
     LaunchedEffect(Unit) {
         if (librarySnapshot.library.isNotEmpty()) {
             libraryBusy = true
@@ -280,6 +323,21 @@ private fun DeckStudioScreen(
                 }
             }
             libraryBusy = false
+        }
+        val persistedPads = samplePads
+        if (persistedPads.any { it.hasAssignedSample }) {
+            val verifiedPads = withContext(Dispatchers.IO) {
+                persistedPads.map { pad ->
+                    val uriStr = pad.uri
+                    if (uriStr.isNullOrBlank()) pad
+                    else pad.copy(available = onIsUriAccessible(uriStr))
+                }
+            }
+            samplePads = verifiedPads
+            val missingPads = verifiedPads.count { it.hasAssignedSample && !it.available }
+            if (missingPads > 0) {
+                status = "Sample Player : $missingPads pad(s) indisponible(s) (fichier déplacé ou accès révoqué)."
+            }
         }
     }
 
@@ -300,6 +358,30 @@ private fun DeckStudioScreen(
         AudioBridge.nativeSetDeckEq(1, 2, state.deckBEq.highDb)
     }
 
+    suspend fun loadPadIntoNativeEngineIo(pad: SamplePadConfig): SamplePadConfig {
+        val uriStr = pad.uri ?: return pad
+        val uri = Uri.parse(uriStr)
+        if (!onIsUriAccessible(uriStr)) {
+            return pad.copy(available = false, loadedInEngine = false, loading = false, playing = false)
+        }
+        val bytes = onReadSampleBytes(uri)
+        val err = AudioBridge.nativeLoadSamplePadBytes(pad.padIndex, bytes)
+        if (err.isNotBlank()) {
+            DiagnosticJournal.write("ERROR", "Sample Pad ${pad.padIndex + 1} : $err")
+            error("Pad ${pad.padIndex + 1} : $err")
+        }
+        AudioBridge.nativeSetSamplePadVolume(pad.padIndex, pad.volume)
+        AudioBridge.nativeSetSamplePadMode(pad.padIndex, pad.triggerMode.nativeId)
+        val dur = AudioBridge.nativeGetSamplePadDurationSeconds(pad.padIndex).takeIf { it > 0.0 } ?: pad.durationSeconds
+        return pad.copy(
+            durationSeconds = dur,
+            available = true,
+            loadedInEngine = true,
+            loading = false,
+            playing = false
+        )
+    }
+
     suspend fun ensureEngineReady(): Boolean {
         if (engineReady && AudioBridge.isSubsystemInitialized() && AudioBridge.nativeIsAudioRunning()) {
             return true
@@ -314,10 +396,158 @@ private fun DeckStudioScreen(
             engineVersion = version
             applyMixerSettingsToNative(mixerState)
             status = message
+            // Restore persisted Sample Pads into JUCE memory off the UI thread
+            val toRestore = samplePads.filter { it.hasAssignedSample && it.available && !it.loadedInEngine }
+            if (toRestore.isNotEmpty()) {
+                scope.launch {
+                    for (pad in toRestore) {
+                        updatePadUi(pad.padIndex) { it.copy(loading = true) }
+                        runCatching {
+                            val loaded = withContext(Dispatchers.IO) { loadPadIntoNativeEngineIo(pad) }
+                            updatePadUi(pad.padIndex) { loaded }
+                        }.onFailure { err ->
+                            updatePadUi(pad.padIndex) { it.copy(loading = false, available = false, loadedInEngine = false) }
+                            DiagnosticJournal.write("WARN", "Restauration Pad ${pad.padIndex + 1} échouée : ${err.message}")
+                        }
+                    }
+                }
+            }
         } else {
             status = version.ifBlank { message.ifBlank { "Le moteur audio n'a pas pu démarrer." } }
         }
         return ok
+    }
+
+    fun loadSamplePadAsync(padIndex: Int, uri: Uri) {
+        scope.launch {
+            updatePadUi(padIndex) { it.copy(loading = true) }
+            status = "Chargement Pad ${padIndex + 1}…"
+            runCatching {
+                if (!ensureEngineReady()) error(status)
+                val updatedPad = withContext(Dispatchers.IO) {
+                    onTakePersistableRead(uri)
+                    val meta = onExtractMetadata(uri)
+                    val existing = samplePads[padIndex]
+                    val candidate = existing.copy(
+                        uri = uri.toString(),
+                        title = meta.title.ifBlank { meta.fileName.substringBeforeLast('.').ifBlank { "Sample ${padIndex + 1}" } },
+                        fileName = meta.fileName,
+                        durationSeconds = meta.durationSeconds,
+                        available = true,
+                        loading = true
+                    )
+                    val loaded = loadPadIntoNativeEngineIo(candidate)
+                    samplePadStore.updatePad(padIndex) { loaded }
+                    loaded
+                }
+                updatePadUi(padIndex) { updatedPad }
+                status = "Pad ${padIndex + 1} prêt : \"${updatedPad.displayName()}\" (${updatedPad.triggerMode.label})."
+                DiagnosticJournal.write("INFO", "Pad ${padIndex + 1} chargé sans duplication : ${updatedPad.displayName()}.")
+            }.onFailure { err ->
+                updatePadUi(padIndex) { it.copy(loading = false) }
+                status = "Erreur Pad ${padIndex + 1} : ${err.message.orEmpty()}"
+                DiagnosticJournal.write("ERROR", "Échec chargement Pad ${padIndex + 1} : ${err.message}")
+            }
+        }
+    }
+
+    fun triggerSamplePad(padIndex: Int) {
+        val pad = samplePads.getOrNull(padIndex) ?: return
+        if (!pad.hasAssignedSample || !pad.available) return
+        if (engineReady && pad.loadedInEngine && AudioBridge.isSubsystemInitialized()) {
+            val err = AudioBridge.nativeTriggerSamplePad(padIndex)
+            if (err.isBlank()) {
+                updatePadUi(padIndex) { it.copy(playing = true) }
+            } else {
+                status = "Pad ${padIndex + 1} : $err"
+            }
+            return
+        }
+        scope.launch {
+            runCatching {
+                if (!ensureEngineReady()) error(status)
+                val current = samplePads[padIndex]
+                val readyPad = if (!current.loadedInEngine) {
+                    updatePadUi(padIndex) { it.copy(loading = true) }
+                    withContext(Dispatchers.IO) { loadPadIntoNativeEngineIo(current) }.also { loaded ->
+                        updatePadUi(padIndex) { loaded }
+                    }
+                } else {
+                    current
+                }
+                if (readyPad.loadedInEngine) {
+                    val err = AudioBridge.nativeTriggerSamplePad(padIndex)
+                    if (err.isBlank()) {
+                        updatePadUi(padIndex) { it.copy(playing = true) }
+                    } else {
+                        status = "Pad ${padIndex + 1} : $err"
+                    }
+                }
+            }.onFailure { err ->
+                updatePadUi(padIndex) { it.copy(loading = false) }
+                status = "Pad ${padIndex + 1} : ${err.message.orEmpty()}"
+            }
+        }
+    }
+
+    fun releaseSamplePad(padIndex: Int) {
+        if (engineReady && AudioBridge.isSubsystemInitialized()) {
+            AudioBridge.nativeReleaseSamplePad(padIndex)
+        }
+    }
+
+    fun stopSamplePad(padIndex: Int) {
+        if (engineReady && AudioBridge.isSubsystemInitialized()) {
+            AudioBridge.nativeStopSamplePad(padIndex)
+        }
+        updatePadUi(padIndex) { it.copy(playing = false) }
+        onStopPlaybackServiceIfIdle()
+    }
+
+    fun stopAllSamplePads() {
+        if (engineReady && AudioBridge.isSubsystemInitialized()) {
+            AudioBridge.nativeStopAllSamplePads()
+        }
+        samplePads = samplePads.map { it.copy(playing = false) }
+        onStopPlaybackServiceIfIdle()
+        status = "Sample Player : arrêt général (Decks A & B préservés)."
+    }
+
+    fun setSamplePadVolume(padIndex: Int, volume: Float) {
+        val clamped = SamplePadEngineMath.clampVolume(volume)
+        updatePadUi(padIndex) { it.copy(volume = clamped) }
+        if (engineReady && AudioBridge.isSubsystemInitialized()) {
+            AudioBridge.nativeSetSamplePadVolume(padIndex, clamped)
+        }
+        samplePadStore.updatePad(padIndex) { it.copy(volume = clamped) }
+    }
+
+    fun setSamplePadMode(padIndex: Int, mode: SampleTriggerMode) {
+        updatePadUi(padIndex) { it.copy(triggerMode = mode) }
+        if (engineReady && AudioBridge.isSubsystemInitialized()) {
+            AudioBridge.nativeSetSamplePadMode(padIndex, mode.nativeId)
+        }
+        samplePadStore.updatePad(padIndex) { it.copy(triggerMode = mode) }
+        status = "Pad ${padIndex + 1} : mode ${mode.label}."
+    }
+
+    fun clearSamplePad(padIndex: Int) {
+        if (engineReady && AudioBridge.isSubsystemInitialized()) {
+            AudioBridge.nativeUnloadSamplePad(padIndex)
+        }
+        val reset = SamplePadConfig(padIndex = padIndex)
+        updatePadUi(padIndex) { reset }
+        samplePadStore.updatePad(padIndex) { reset }
+        status = "Pad ${padIndex + 1} vidé (fichier original intact)."
+    }
+
+    fun openModuleInWorkspace(module: WorkspaceModule) {
+        when {
+            leftModule == module || rightModule == module -> Unit
+            leftModule == null -> leftModule = module
+            rightModule == null -> rightModule = module
+            else -> rightModule = module
+        }
     }
 
     fun updateDeckState(deckIndex: Int, transform: (DeckUiState) -> DeckUiState) {
@@ -431,7 +661,15 @@ private fun DeckStudioScreen(
                 masterLevel = AudioBridge.nativeGetMasterLevel()
             )
 
-            val anyPlaying = aPlaying || bPlaying
+            val sampleMask = AudioBridge.nativeGetSamplePadsPlayingMask()
+            val padPlayingStates = SamplePadEngineMath.decodePlayingMask(sampleMask)
+            if (samplePads.indices.any { samplePads[it].playing != padPlayingStates[it] }) {
+                samplePads = samplePads.mapIndexed { idx, pad ->
+                    if (pad.playing != padPlayingStates[idx]) pad.copy(playing = padPlayingStates[idx]) else pad
+                }
+            }
+
+            val anyPlaying = aPlaying || bPlaying || sampleMask != 0
             if (wasAnyPlaying && !anyPlaying) {
                 onStopPlaybackServiceIfIdle()
             }
@@ -450,6 +688,16 @@ private fun DeckStudioScreen(
             val targetDeck = selectingDeck
             DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck ${if (targetDeck == 0) "A" else "B"}.")
             loadAudioAsync(targetDeck, sourceUri = uri, addToActivePlaylist = true)
+        }
+    }
+
+    val samplePadFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val padIdx = selectingSamplePad
+            DiagnosticJournal.write("INFO", "Sélection audio reçue pour Sample Pad ${padIdx + 1}.")
+            loadSamplePadAsync(padIdx, uri)
         }
     }
 
@@ -734,6 +982,120 @@ private fun DeckStudioScreen(
                 if (!compact) {
                     Text(engineVersion, color = Color(0xFF7D8FA3), fontSize = 9.sp, maxLines = 1)
                 }
+                Box {
+                    MiniPillButton(
+                        label = "MÉDIA ▾",
+                        active = leftModule == WorkspaceModule.SAMPLES || rightModule == WorkspaceModule.SAMPLES,
+                        accent = SuccessAccent,
+                        height = if (compact) 19.dp else 24.dp,
+                        onClick = { mediaMenuOpen = true }
+                    )
+                    DropdownMenu(
+                        expanded = mediaMenuOpen,
+                        onDismissRequest = { mediaMenuOpen = false },
+                        modifier = Modifier.background(PanelElevated)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Sample Player (9 Pads)", color = SuccessAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                            onClick = {
+                                openModuleInWorkspace(WorkspaceModule.SAMPLES)
+                                mediaMenuOpen = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Playlist (Multi-Playlists)", color = DeckAAccent, fontSize = 11.sp) },
+                            onClick = {
+                                openModuleInWorkspace(WorkspaceModule.PLAYLIST)
+                                mediaMenuOpen = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Bibliothèque musicale", color = DeckBAccent, fontSize = 11.sp) },
+                            onClick = {
+                                openModuleInWorkspace(WorkspaceModule.LIBRARY)
+                                mediaMenuOpen = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Égaliseur / Gain (EQ)", color = Color.White, fontSize = 11.sp) },
+                            onClick = {
+                                openModuleInWorkspace(WorkspaceModule.EQ_FX)
+                                mediaMenuOpen = false
+                            }
+                        )
+                    }
+                }
+                Box {
+                    MiniPillButton(
+                        label = "FENÊTRES ▾",
+                        active = false,
+                        accent = Color(0xFFB8C5D4),
+                        height = if (compact) 19.dp else 24.dp,
+                        onClick = { windowMenuOpen = true }
+                    )
+                    DropdownMenu(
+                        expanded = windowMenuOpen,
+                        onDismissRequest = { windowMenuOpen = false },
+                        modifier = Modifier.background(PanelElevated)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Disposition initiale (Playlist + Biblio)", color = DeckAAccent, fontSize = 11.sp) },
+                            onClick = {
+                                leftModule = WorkspaceModule.PLAYLIST
+                                rightModule = WorkspaceModule.LIBRARY
+                                windowMenuOpen = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Playlist + Sample Player (9 Pads)", color = SuccessAccent, fontSize = 11.sp) },
+                            onClick = {
+                                leftModule = WorkspaceModule.PLAYLIST
+                                rightModule = WorkspaceModule.SAMPLES
+                                windowMenuOpen = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Bibliothèque + Sample Player (9 Pads)", color = DeckBAccent, fontSize = 11.sp) },
+                            onClick = {
+                                leftModule = WorkspaceModule.LIBRARY
+                                rightModule = WorkspaceModule.SAMPLES
+                                windowMenuOpen = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sample Player (pleine largeur)", color = Color.White, fontSize = 11.sp) },
+                            onClick = {
+                                leftModule = WorkspaceModule.SAMPLES
+                                rightModule = null
+                                windowMenuOpen = false
+                            }
+                        )
+                        if (leftModule != null && rightModule != null) {
+                            DropdownMenuItem(
+                                text = { Text("Agrandir volet gauche", color = Color(0xFFD5E1EC), fontSize = 11.sp) },
+                                onClick = {
+                                    rightModule = null
+                                    windowMenuOpen = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Agrandir volet droit", color = Color(0xFFD5E1EC), fontSize = 11.sp) },
+                                onClick = {
+                                    leftModule = null
+                                    windowMenuOpen = false
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Masquer les panneaux inférieurs", color = DangerAccent, fontSize = 11.sp) },
+                            onClick = {
+                                leftModule = null
+                                rightModule = null
+                                windowMenuOpen = false
+                            }
+                        )
+                    }
+                }
                 MiniPillButton(
                     label = if (engineReady) "AUDIO OK" else "INIT AUDIO",
                     active = engineReady,
@@ -869,8 +1231,13 @@ private fun DeckStudioScreen(
 
             // Lower Independent Dual-Pane Modular Workspace
             WorkspaceArea(
+                leftModule = leftModule,
+                rightModule = rightModule,
+                onLeftModuleChange = { leftModule = it },
+                onRightModuleChange = { rightModule = it },
                 snapshot = librarySnapshot,
                 libraryBusy = libraryBusy,
+                samplePads = samplePads,
                 deckAEq = mixerState.deckAEq,
                 deckBEq = mixerState.deckBEq,
                 compact = compact,
@@ -950,6 +1317,17 @@ private fun DeckStudioScreen(
                 onImportPlaylistJson = {
                     importPlaylistLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                 },
+                onLoadSamplePad = { padIdx ->
+                    selectingSamplePad = padIdx
+                    samplePadFilePicker.launch(arrayOf("audio/*"))
+                },
+                onTriggerSamplePad = { padIdx -> triggerSamplePad(padIdx) },
+                onReleaseSamplePad = { padIdx -> releaseSamplePad(padIdx) },
+                onStopSamplePad = { padIdx -> stopSamplePad(padIdx) },
+                onStopAllSamplePads = { stopAllSamplePads() },
+                onSamplePadVolumeChange = { padIdx, vol -> setSamplePadVolume(padIdx, vol) },
+                onSamplePadModeChange = { padIdx, mode -> setSamplePadMode(padIdx, mode) },
+                onClearSamplePad = { padIdx -> clearSamplePad(padIdx) },
                 onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
                 onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },
                 onResetEq = { handleResetEq() },

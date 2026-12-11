@@ -67,6 +67,19 @@ object AudioBridge {
     external fun nativeGetDeckLevel(deckIndex: Int): Float
     external fun nativeGetMasterLevel(): Float
 
+    external fun nativeLoadSamplePadBytes(padIndex: Int, encodedBytes: ByteArray): String
+    external fun nativeUnloadSamplePad(padIndex: Int)
+    external fun nativeTriggerSamplePad(padIndex: Int): String
+    external fun nativeReleaseSamplePad(padIndex: Int)
+    external fun nativeStopSamplePad(padIndex: Int)
+    external fun nativeStopAllSamplePads()
+    external fun nativeSetSamplePadVolume(padIndex: Int, volume: Float)
+    external fun nativeSetSamplePadMode(padIndex: Int, mode: Int)
+    external fun nativeIsSamplePadLoaded(padIndex: Int): Boolean
+    external fun nativeIsSamplePadPlaying(padIndex: Int): Boolean
+    external fun nativeGetSamplePadsPlayingMask(): Int
+    external fun nativeGetSamplePadDurationSeconds(padIndex: Int): Double
+
     external fun nativeGetDeckPositionSeconds(deckIndex: Int): Double
     external fun nativeGetDeckDurationSeconds(deckIndex: Int): Double
     external fun nativeSeekDeck(deckIndex: Int, positionSeconds: Double)
