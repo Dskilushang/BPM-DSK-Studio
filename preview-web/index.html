@@ -312,13 +312,23 @@ document.querySelectorAll("[data-act]").forEach(btn=>btn.addEventListener("click
   const k=btn.dataset.deck, d=decks[k];
   if(btn.dataset.act==="load"){$("file"+k).click();return;}
   ensureAudio();
-  if(btn.dataset.act==="play"){await d.audio.play();d.playing=true;setStatus("Deck "+k+" en lecture.")}
+  if(btn.dataset.act==="play"){
+    const dur=Number.isFinite(d.audio.duration)?d.audio.duration:0;
+    if(d.audio.ended||(dur>0&&d.audio.currentTime>=Math.max(0,dur-0.05))){d.audio.currentTime=0}
+    await d.audio.play();d.playing=true;setStatus("Deck "+k+" en lecture.")
+  }
   else if(btn.dataset.act==="pause"){d.audio.pause();d.playing=false;setStatus("Deck "+k+" en pause.")}
   else if(btn.dataset.act==="stop"){d.audio.pause();d.audio.currentTime=0;d.playing=false;setStatus("Deck "+k+" arrêté (00:00).")}
   else if(btn.dataset.act==="cue"){
-    if(d.playing){d.audio.pause();d.playing=false;d.audio.currentTime=d.cue;setStatus("Deck "+k+" retour CUE "+fmt(d.cue))}
-    else{d.cue=d.audio.currentTime||0;setStatus("Deck "+k+" CUE mémorisé à "+fmt(d.cue))}
+    const dur=Number.isFinite(d.audio.duration)?d.audio.duration:0;
+    const maxCue=dur>0.05?dur-0.05:0;
+    const atEnd=d.audio.ended||(dur>0&&d.audio.currentTime>=maxCue);
+    if(d.playing||atEnd){d.audio.pause();d.playing=false;d.cue=Math.min(Math.max(0,d.cue),maxCue);d.audio.currentTime=d.cue;setStatus("Deck "+k+" retour CUE "+fmt(d.cue))}
+    else{d.cue=Math.min(Math.max(0,d.audio.currentTime||0),maxCue);setStatus("Deck "+k+" CUE mémorisé à "+fmt(d.cue))}
   } else if(btn.dataset.act==="cup"){
+    const dur=Number.isFinite(d.audio.duration)?d.audio.duration:0;
+    const maxCue=dur>0.05?dur-0.05:0;
+    d.cue=Math.min(Math.max(0,d.cue),maxCue);
     d.audio.currentTime=d.cue; await d.audio.play(); d.playing=true; setStatus("Deck "+k+" CUP depuis "+fmt(d.cue))
   }
   refreshDeck(k);

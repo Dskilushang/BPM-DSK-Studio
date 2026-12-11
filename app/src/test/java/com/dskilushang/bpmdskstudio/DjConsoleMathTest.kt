@@ -1,11 +1,30 @@
 package com.dskilushang.bpmdskstudio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.sqrt
 
 class DjConsoleMathTest {
+
+    @Test
+    fun isAtEndOfTrack_detectsFinishedStreamAndEofThreshold() {
+        assertTrue(DjConsoleMath.isAtEndOfTrack(10.0, 200.0, streamFinished = true))
+        assertTrue(DjConsoleMath.isAtEndOfTrack(200.0, 200.0, streamFinished = false))
+        assertTrue(DjConsoleMath.isAtEndOfTrack(199.96, 200.0, streamFinished = false))
+        assertFalse(DjConsoleMath.isAtEndOfTrack(199.5, 200.0, streamFinished = false))
+        assertFalse(DjConsoleMath.isAtEndOfTrack(0.0, 0.0, streamFinished = false))
+    }
+
+    @Test
+    fun clampCuePosition_preventsCueTrappedAtEndOfTrack() {
+        assertEquals(0.0, DjConsoleMath.clampCuePosition(-5.0, 180.0), 1e-6)
+        assertEquals(42.5, DjConsoleMath.clampCuePosition(42.5, 180.0), 1e-6)
+        assertEquals(179.95, DjConsoleMath.clampCuePosition(180.0, 180.0), 1e-6)
+        assertEquals(0.0, DjConsoleMath.clampCuePosition(10.0, 0.0), 1e-6)
+        assertEquals(0.0, DjConsoleMath.clampCuePosition(Double.NaN, 120.0), 1e-6)
+    }
 
     @Test
     fun formatDeckTime_handlesZeroNegativeNonFiniteAndMinutes() {

@@ -15,6 +15,7 @@ constexpr double kMidPeakHz = 1000.0;
 constexpr double kHighShelfHz = 4000.0;
 constexpr double kShelfQ = 0.7071;
 constexpr double kMidQ = 0.8;
+constexpr double kEndOfTrackToleranceSeconds = 0.05;
 
 float dbToLinear(float db) noexcept {
     return std::pow(10.0F, db / 20.0F);
@@ -124,10 +125,28 @@ std::string AudioEngine::loadDeck(int deckIndex, const std::string& filePath) {
     deck.transport.setSource(deck.readerSource.get(), 32768, &readAheadThread, sourceRate);
     deck.transport.setPosition(0.0);
     deck.cuePositionSeconds.store(0.0, std::memory_order_release);
+    deck.filterResetNeeded.store(true, std::memory_order_release);
     deck.level.store(0.0F, std::memory_order_relaxed);
     deck.loaded.store(true, std::memory_order_release);
 
     return {};
+}
+
+bool AudioEngine::isAtEndOfTrack(const juce::AudioTransportSource& transport) noexcept {
+    const auto duration = std::max(0.0, transport.getLengthInSeconds());
+    const auto position = std::max(0.0, transport.getCurrentPosition());
+    return transport.hasStreamFinished() ||
+        (duration > 0.0 && position >= std::max(0.0, duration - kEndOfTrackToleranceSeconds));
+}
+
+double AudioEngine::clampCuePosition(double candidateSeconds, double durationSeconds) noexcept {
+    if (durationSeconds <= 0.0) {
+        return 0.0;
+    }
+    const auto maxCue = durationSeconds > kEndOfTrackToleranceSeconds
+        ? durationSeconds - kEndOfTrackToleranceSeconds
+        : 0.0;
+    return std::clamp(candidateSeconds, 0.0, maxCue);
 }
 
 std::string AudioEngine::playDeck(int deckIndex) {
@@ -145,6 +164,10 @@ std::string AudioEngine::playDeck(int deckIndex) {
         ensureAudioOutput();
     } catch (const std::exception& error) {
         return error.what();
+    }
+
+    if (isAtEndOfTrack(deck.transport)) {
+        deck.transport.setPosition(0.0);
     }
 
     deck.transport.start();
@@ -183,13 +206,24 @@ double AudioEngine::cueDeck(int deckIndex) {
     const auto duration = std::max(0.0, deck.transport.getLengthInSeconds());
     if (deck.transport.isPlaying()) {
         deck.transport.stop();
-        const auto cuePos = std::clamp(deck.cuePositionSeconds.load(std::memory_order_acquire), 0.0, duration);
+        const auto cuePos = clampCuePosition(deck.cuePositionSeconds.load(std::memory_order_acquire), duration);
+        deck.cuePositionSeconds.store(cuePos, std::memory_order_release);
         deck.transport.setPosition(cuePos);
         deck.level.store(0.0F, std::memory_order_relaxed);
         return cuePos;
     }
 
-    const auto currentPos = std::clamp(deck.transport.getCurrentPosition(), 0.0, duration);
+    // If the deck stopped at end-of-track, do not overwrite CUE with EOF:
+    // return cleanly to the existing safe CUE point (or 0.0).
+    if (isAtEndOfTrack(deck.transport)) {
+        const auto cuePos = clampCuePosition(deck.cuePositionSeconds.load(std::memory_order_acquire), duration);
+        deck.cuePositionSeconds.store(cuePos, std::memory_order_release);
+        deck.transport.setPosition(cuePos);
+        deck.level.store(0.0F, std::memory_order_relaxed);
+        return cuePos;
+    }
+
+    const auto currentPos = clampCuePosition(deck.transport.getCurrentPosition(), duration);
     deck.cuePositionSeconds.store(currentPos, std::memory_order_release);
     return currentPos;
 }
@@ -211,7 +245,8 @@ std::string AudioEngine::cupDeck(int deckIndex) {
     }
 
     const auto duration = std::max(0.0, deck.transport.getLengthInSeconds());
-    const auto cuePos = std::clamp(deck.cuePositionSeconds.load(std::memory_order_acquire), 0.0, duration);
+    const auto cuePos = clampCuePosition(deck.cuePositionSeconds.load(std::memory_order_acquire), duration);
+    deck.cuePositionSeconds.store(cuePos, std::memory_order_release);
     deck.transport.setPosition(cuePos);
     deck.transport.start();
     return {};
@@ -357,6 +392,16 @@ void AudioEngine::shutdown() {
         sourcePlayer.setSource(nullptr);
         deviceManager->closeAudioDevice();
     }
+
+    deckA.transport.setSource(nullptr);
+    deckB.transport.setSource(nullptr);
+    deckA.readerSource.reset();
+    deckB.readerSource.reset();
+    deckA.loaded.store(false, std::memory_order_release);
+    deckB.loaded.store(false, std::memory_order_release);
+    deckA.cuePositionSeconds.store(0.0, std::memory_order_release);
+    deckB.cuePositionSeconds.store(0.0, std::memory_order_release);
+
     audioRunning.store(false, std::memory_order_release);
     __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "Audio engine shutdown complete.");
 }
@@ -388,6 +433,13 @@ void AudioEngine::processDeckChunk(DeckChannel& deck, int numSamples, double sam
     juce::AudioSourceChannelInfo deckInfo(&deck.buffer, 0, numSamples);
     deck.transport.getNextAudioBlock(deckInfo);
 
+    if (deck.filterResetNeeded.exchange(false, std::memory_order_acq_rel)) {
+        for (int ch = 0; ch < 2; ++ch) {
+            deck.lowFilter[ch].reset();
+            deck.midFilter[ch].reset();
+            deck.highFilter[ch].reset();
+        }
+    }
     updateDeckEqIfNeeded(deck, sampleRate);
 
     const auto channelGain = deck.volume.load(std::memory_order_relaxed) *

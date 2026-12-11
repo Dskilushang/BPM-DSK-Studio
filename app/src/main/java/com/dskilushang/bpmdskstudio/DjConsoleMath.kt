@@ -5,6 +5,27 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal object DjConsoleMath {
+    const val END_OF_TRACK_TOLERANCE_SECONDS = 0.05
+
+    fun isAtEndOfTrack(positionSeconds: Double, durationSeconds: Double, streamFinished: Boolean = false): Boolean {
+        if (streamFinished) return true
+        if (!durationSeconds.isFinite() || durationSeconds <= 0.0) return false
+        val pos = if (positionSeconds.isFinite()) positionSeconds.coerceAtLeast(0.0) else 0.0
+        val threshold = (durationSeconds - END_OF_TRACK_TOLERANCE_SECONDS).coerceAtLeast(0.0)
+        return pos >= threshold
+    }
+
+    fun clampCuePosition(candidateSeconds: Double, durationSeconds: Double): Double {
+        if (!durationSeconds.isFinite() || durationSeconds <= 0.0) return 0.0
+        val maxCue = if (durationSeconds > END_OF_TRACK_TOLERANCE_SECONDS) {
+            durationSeconds - END_OF_TRACK_TOLERANCE_SECONDS
+        } else {
+            0.0
+        }
+        val safeCandidate = if (candidateSeconds.isFinite()) candidateSeconds else 0.0
+        return safeCandidate.coerceIn(0.0, maxCue)
+    }
+
     fun formatDeckTime(seconds: Float): String {
         if (!seconds.isFinite() || seconds <= 0f) return "00:00"
         val total = seconds.toInt()

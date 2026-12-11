@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         DiagnosticJournal.initialize(this)
         DiagnosticJournal.write("INFO", "MainActivity onCreate.")
+        cleanupStaleDeckCacheIfIdle()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -143,6 +144,18 @@ class MainActivity : ComponentActivity() {
         return target.absolutePath to displayName
     }
 
+    private fun cleanupStaleDeckCacheIfIdle() {
+        val anyLoaded = AudioBridge.isSubsystemInitialized() &&
+            (runCatching { AudioBridge.nativeIsDeckLoaded(0) }.getOrDefault(false) ||
+                runCatching { AudioBridge.nativeIsDeckLoaded(1) }.getOrDefault(false))
+        if (anyLoaded) return
+        cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile && (file.name.startsWith("deck_A") || file.name.startsWith("deck_B"))) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     private fun commitDeckCacheFile(deckIndex: Int, newPath: String) {
         val newFile = File(newPath)
         val previous = activeCacheFiles[deckIndex]
@@ -162,6 +175,10 @@ class MainActivity : ComponentActivity() {
             stopService(Intent(this, AudioPlaybackService::class.java))
             if (AudioBridge.isSubsystemInitialized()) {
                 runCatching { AudioBridge.nativeShutdown() }
+            }
+            for (i in activeCacheFiles.indices) {
+                activeCacheFiles[i]?.let { file -> runCatching { file.delete() } }
+                activeCacheFiles[i] = null
             }
         }
         super.onDestroy()
@@ -284,7 +301,10 @@ private fun DeckStudioScreen(
                     val (copiedPath, displayName) = copyBlock()
                     val error = AudioBridge.nativeLoadDeck(deckIndex, copiedPath)
                     DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck($deckIndex) : ${error.ifBlank { "OK" }}")
-                    if (error.isNotBlank()) error("Deck ${if (deckIndex == 0) "A" else "B"} : $error")
+                    if (error.isNotBlank()) {
+                        runCatching { File(copiedPath).delete() }
+                        error("Deck ${if (deckIndex == 0) "A" else "B"} : $error")
+                    }
                     onDeckFileCommitted(deckIndex, copiedPath)
                     val len = AudioBridge.nativeGetDeckDurationSeconds(deckIndex).toFloat().coerceAtLeast(0f)
                     Triple(copiedPath, displayName, len)
@@ -319,6 +339,7 @@ private fun DeckStudioScreen(
     // Continuous synchronization with native engine (VU meters, Auto Fade, MediaSession, track end)
     LaunchedEffect(engineReady) {
         var wasAnyPlaying = false
+        var wasFading = false
         while (engineReady) {
             val running = AudioBridge.isSubsystemInitialized() && AudioBridge.nativeIsAudioRunning()
             if (!running) {
@@ -346,8 +367,9 @@ private fun DeckStudioScreen(
                 )
             }
 
+            val syncCrossfader = fading || wasFading
             mixerState = mixerState.copy(
-                crossfader = if (fading) AudioBridge.nativeGetCrossfader() else mixerState.crossfader,
+                crossfader = if (syncCrossfader) AudioBridge.nativeGetCrossfader() else mixerState.crossfader,
                 autoFadeActive = fading,
                 deckALevel = AudioBridge.nativeGetDeckLevel(0),
                 deckBLevel = AudioBridge.nativeGetDeckLevel(1),
@@ -359,6 +381,7 @@ private fun DeckStudioScreen(
                 onStopPlaybackServiceIfIdle()
             }
             wasAnyPlaying = anyPlaying
+            wasFading = fading
 
             delay(if (anyPlaying || fading) 65L else 300L)
         }
@@ -379,7 +402,8 @@ private fun DeckStudioScreen(
         val label = if (deckIndex == 0) "A" else "B"
         DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck $label : ${error.ifBlank { "OK" }}")
         if (error.isBlank()) {
-            updateDeckState(deckIndex) { it.copy(playing = true) }
+            val currentPos = AudioBridge.nativeGetDeckPositionSeconds(deckIndex).toFloat().coerceAtLeast(0f)
+            updateDeckState(deckIndex) { it.copy(playing = true, positionSeconds = currentPos) }
             val title = if (deckIndex == 0) deckA.fileName else deckB.fileName
             onStartPlaybackService(deckIndex, title)
             status = "Deck $label en lecture."
@@ -424,6 +448,7 @@ private fun DeckStudioScreen(
     fun handleDeckCup(deckIndex: Int) {
         val error = AudioBridge.nativeCupDeck(deckIndex)
         val label = if (deckIndex == 0) "A" else "B"
+        DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "CUP Deck $label : ${error.ifBlank { "OK" }}")
         if (error.isBlank()) {
             val cuePos = AudioBridge.nativeGetDeckCueSeconds(deckIndex).toFloat().coerceAtLeast(0f)
             updateDeckState(deckIndex) { it.copy(playing = true, positionSeconds = cuePos) }

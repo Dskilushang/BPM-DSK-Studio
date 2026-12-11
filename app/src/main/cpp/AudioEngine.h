@@ -60,6 +60,7 @@ private:
         std::atomic<float> eqMidDb{0.0F};
         std::atomic<float> eqHighDb{0.0F};
         std::atomic<bool> eqDirty{true};
+        std::atomic<bool> filterResetNeeded{false};
         std::atomic<float> level{0.0F};
         std::atomic<double> cuePositionSeconds{0.0};
     };
@@ -67,6 +68,8 @@ private:
     void ensureAudioOutput();
     DeckChannel& deckFor(int deckIndex) noexcept;
     const DeckChannel& deckFor(int deckIndex) const noexcept;
+    static bool isAtEndOfTrack(const juce::AudioTransportSource& transport) noexcept;
+    static double clampCuePosition(double candidateSeconds, double durationSeconds) noexcept;
     void updateDeckEqIfNeeded(DeckChannel& deck, double sampleRate) noexcept;
     void processDeckChunk(DeckChannel& deck, int numSamples, double sampleRate, float& peakOut) noexcept;
 
