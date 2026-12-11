@@ -3,12 +3,21 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 
 class AudioEngine final : private juce::AudioSource {
 public:
+    enum class FadeCurve : int {
+        Linear = 0,
+        Smooth = 1,
+        SharpCut = 2,
+        ConstantPower = 3,
+        SCurve = 4
+    };
+
     AudioEngine() = default;
     ~AudioEngine() override;
 
@@ -26,8 +35,15 @@ public:
 
     void setCrossfader(float value) noexcept;
     float getCrossfader() const noexcept;
+    void setCrossfaderCurve(int curveMode) noexcept;
+    int getCrossfaderCurve() const noexcept;
+
+    void startAutoFade(int direction, float durationSeconds, int curveMode) noexcept;
+    void cancelAutoFade() noexcept;
     void triggerAutoFade(float targetValue, float durationSeconds) noexcept;
     bool isAutoFadeActive() const noexcept;
+    float getAutoFadeProgress() const noexcept;
+    float getDeckFadeGain(int deckIndex) const noexcept;
 
     void setDeckVolume(int deckIndex, float volume) noexcept;
     void setDeckGainDb(int deckIndex, float gainDb) noexcept;
@@ -45,6 +61,8 @@ public:
     bool isAudioRunning() const noexcept;
     void shutdown();
 
+    static void evaluateFadeCurve(int curveMode, float x, float& outGainA, float& outGainB) noexcept;
+
 private:
     struct DeckChannel {
         juce::AudioTransportSource transport;
@@ -53,6 +71,7 @@ private:
         juce::SingleThreadedIIRFilter lowFilter[2];
         juce::SingleThreadedIIRFilter midFilter[2];
         juce::SingleThreadedIIRFilter highFilter[2];
+        float smoothedChannelGain{0.85F};
         std::atomic<bool> loaded{false};
         std::atomic<float> volume{0.85F};
         std::atomic<float> gainDb{0.0F};
@@ -71,7 +90,7 @@ private:
     static bool isAtEndOfTrack(const juce::AudioTransportSource& transport) noexcept;
     static double clampCuePosition(double candidateSeconds, double durationSeconds) noexcept;
     void updateDeckEqIfNeeded(DeckChannel& deck, double sampleRate) noexcept;
-    void processDeckChunk(DeckChannel& deck, int numSamples, double sampleRate, float& peakOut) noexcept;
+    void processDeckChunk(DeckChannel& deck, int numSamples, double sampleRate, float smoothAlpha, float& peakOut) noexcept;
 
     void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
     void releaseResources() override;
@@ -87,9 +106,27 @@ private:
 
     std::atomic<double> currentSampleRate{44100.0};
     std::atomic<float> crossfader{0.5F};
+    std::atomic<int> crossfaderCurve{static_cast<int>(FadeCurve::ConstantPower)};
     std::atomic<bool> autoFadeActive{false};
-    std::atomic<float> autoFadeTarget{0.5F};
-    std::atomic<float> autoFadeRatePerSecond{0.3333F};
+    std::atomic<float> autoFadeStartX{0.5F};
+    std::atomic<float> autoFadeTargetX{1.0F};
+    std::atomic<float> autoFadeDurationSeconds{8.0F};
+    std::atomic<float> autoFadeProgress{0.0F};
+    std::atomic<std::uint64_t> autoFadeStartSeq{0};
+    std::atomic<float> lastFadeGainA{0.70710678F};
+    std::atomic<float> lastFadeGainB{0.70710678F};
+
+    // Audio-thread-only smoothed state (no locks, no allocations)
+    std::uint64_t appliedAutoFadeSeq{0};
+    double audioFadeElapsedSamples{0.0};
+    double audioFadeTotalSamples{1.0};
+    float audioFadeStartX{0.5F};
+    float audioFadeTargetX{1.0F};
+    float smoothedFadeGainA{0.70710678F};
+    float smoothedFadeGainB{0.70710678F};
+    float smoothedMasterGain{0.85F};
+    float gainSmoothingAlpha{0.003F};
+
     std::atomic<float> masterVolume{0.85F};
     std::atomic<float> masterLevel{0.0F};
     std::atomic<bool> juceInitialised{false};
