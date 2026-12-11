@@ -11,7 +11,7 @@ import java.util.Locale
  * Metadata already extracted by AudioMetadataExtractor / MusicLibraryStore and passed
  * directly into Deck UI state without triggering any repeated audio file inspection.
  */
-data class DeckTrackMetadata(
+internal data class DeckTrackMetadata(
     val uri: String? = null,
     val title: String = "Aucun fichier chargé",
     val artist: String? = null,
@@ -54,7 +54,7 @@ data class DeckTrackMetadata(
  * Playback playhead position lives in [StudioTelemetryState] so the 65 ms audio loop
  * does not trigger full-screen Compose recompositions.
  */
-data class DeckUiState(
+internal data class DeckUiState(
     val metadata: DeckTrackMetadata = DeckTrackMetadata(),
     val loaded: Boolean = false,
     val loading: Boolean = false,
@@ -69,7 +69,7 @@ data class DeckUiState(
 /**
  * 3-band EQ + input trim state per Deck.
  */
-data class DeckEqState(
+internal data class DeckEqState(
     val gainDb: Float = 0f,
     val highDb: Float = 0f,
     val midDb: Float = 0f,
@@ -81,7 +81,7 @@ data class DeckEqState(
  * High-frequency VU levels, Auto Fade progress and live DSP fade gains live in
  * [StudioTelemetryState] to isolate 65 ms telemetry from structural recompositions.
  */
-data class MixerConsoleState(
+internal data class MixerConsoleState(
     val deckAVolume: Float = 0.85f,
     val deckBVolume: Float = 0.85f,
     val masterVolume: Float = 0.85f,
@@ -102,7 +102,7 @@ data class MixerConsoleState(
  * Only targeted readouts and Canvas draw scopes observe these snapshot-backed values.
  */
 @Stable
-class StudioTelemetryState {
+internal class StudioTelemetryState {
     var deckAPositionSeconds: Float by mutableFloatStateOf(0f)
     var deckBPositionSeconds: Float by mutableFloatStateOf(0f)
 

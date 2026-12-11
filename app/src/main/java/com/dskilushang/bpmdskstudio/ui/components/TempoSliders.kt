@@ -6,10 +6,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -136,22 +134,23 @@ fun TempoVuMeter(
     levelProvider: () -> Float,
     modifier: Modifier = Modifier
 ) {
-    var peakHold by remember { mutableFloatStateOf(0f) }
+    val peakHolder = remember { FloatArray(1) }
 
     Canvas(modifier = modifier) {
         val clamped = levelProvider().coerceIn(0f, 1f)
-        peakHold = if (clamped >= peakHold) clamped else (peakHold - 0.035f).coerceAtLeast(clamped)
+        val nextPeak = if (clamped >= peakHolder[0]) clamped else (peakHolder[0] - 0.035f).coerceAtLeast(clamped)
+        peakHolder[0] = nextPeak
 
         val segments = 12
         val gap = 1.5.dp.toPx()
         val segH = ((size.height - gap * (segments - 1)) / segments).coerceAtLeast(1.5.dp.toPx())
         val litCount = (clamped * segments + 0.35f).toInt().coerceIn(0, segments)
-        val peakIndex = ((peakHold * segments).toInt() - 1).coerceIn(-1, segments - 1)
+        val peakIndex = ((nextPeak * segments).toInt() - 1).coerceIn(-1, segments - 1)
 
         for (i in 0 until segments) {
             val y = size.height - (i + 1) * segH - i * gap
             val active = i < litCount
-            val isPeak = i == peakIndex && peakHold > 0.06f
+            val isPeak = i == peakIndex && nextPeak > 0.06f
             val segColor = when {
                 i >= 10 -> TempoDecksColors.DangerAccent
                 i >= 7 -> TempoDecksColors.DeckAAccent

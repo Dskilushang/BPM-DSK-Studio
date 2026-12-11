@@ -148,7 +148,7 @@ object TempoDecksIcons {
                 strokeLineJoin = StrokeJoin.Round
             ) {
                 moveTo(19f, 12f)
-                arcTo(7f, 7f, 0f, isMoreThanHalf = true, isPositiveArc = true, 16.95f, 7.05f)
+                arcTo(7f, 7f, 0f, true, true, 16.95f, 7.05f)
                 moveTo(19f, 4f); lineTo(19f, 8.5f); lineTo(14.5f, 8.5f)
             }
         }
@@ -213,8 +213,8 @@ object TempoDecksIcons {
                 val ys = listOf(6f, 12f, 18f)
                 for (y in ys) {
                     moveTo(13.5f, y)
-                    arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 10.5f, y)
-                    arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = true, isPositiveArc = true, 13.5f, y)
+                    arcTo(1.5f, 1.5f, 0f, true, true, 10.5f, y)
+                    arcTo(1.5f, 1.5f, 0f, true, true, 13.5f, y)
                 }
             }
         }
