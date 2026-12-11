@@ -17,6 +17,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.dskilushang.bpmdskstudio.ui.theme.SliderTouchMath
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
+import com.dskilushang.bpmdskstudio.ui.theme.VuPeakDecayMath
 import kotlin.math.abs
 
 private const val DOUBLE_TAP_WINDOW_MS = 280L
@@ -138,7 +139,7 @@ fun TempoVuMeter(
 
     Canvas(modifier = modifier) {
         val clamped = levelProvider().coerceIn(0f, 1f)
-        val nextPeak = if (clamped >= peakHolder[0]) clamped else (peakHolder[0] - 0.035f).coerceAtLeast(clamped)
+        val nextPeak = VuPeakDecayMath.nextPeak(peakHolder[0], clamped)
         peakHolder[0] = nextPeak
 
         val segments = 12

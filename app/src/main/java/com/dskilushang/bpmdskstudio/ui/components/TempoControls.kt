@@ -56,7 +56,9 @@ fun TempoActionButton(
     active: Boolean = false,
     enabled: Boolean = true,
     height: Dp? = null,
-    fontSize: TextUnit? = null
+    fontSize: TextUnit? = null,
+    horizontalPadding: Dp? = null,
+    iconSize: Dp? = null
 ) {
     val metrics = LocalConsoleMetrics.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -72,6 +74,8 @@ fun TempoActionButton(
         TempoButtonStyle.SECONDARY -> metrics.labelFontSp.sp
         TempoButtonStyle.PILL -> metrics.microFontSp.sp
     }
+    val resolvedPadH = horizontalPadding ?: if (style == TempoButtonStyle.PILL) TempoDecksSpacing.Sm else TempoDecksSpacing.Sm
+    val resolvedIconSize = iconSize ?: if (style == TempoButtonStyle.PILL) 11.dp else 13.dp
     val corner = if (style == TempoButtonStyle.PILL) TempoDecksRadii.Xs else TempoDecksRadii.Sm
 
     val bg = when {
@@ -105,25 +109,87 @@ fun TempoActionButton(
                 enabled = enabled,
                 onClick = onClick
             )
-            .padding(horizontal = if (style == TempoButtonStyle.PILL) TempoDecksSpacing.Sm else TempoDecksSpacing.Md),
+            .padding(horizontal = resolvedPadH),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Xs, Alignment.CenterHorizontally)
+        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
     ) {
         if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = contentColor,
-                modifier = Modifier.size(if (style == TempoButtonStyle.PILL) 12.dp else 14.dp)
+                modifier = Modifier.size(resolvedIconSize)
             )
         }
-        Text(
-            text = label,
-            color = contentColor,
-            fontSize = resolvedFontSize,
-            fontWeight = if (style == TempoButtonStyle.PRIMARY || active) FontWeight.Black else FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                color = contentColor,
+                fontSize = resolvedFontSize,
+                fontWeight = if (style == TempoButtonStyle.PRIMARY || active) FontWeight.Black else FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Square vector icon button with Tempo Decks pressed feedback for compact studio toolbars.
+ */
+@Composable
+fun TempoIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    size: Dp? = null,
+    iconSize: Dp = 13.dp
+) {
+    val metrics = LocalConsoleMetrics.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val resolvedSize = size ?: metrics.pillButtonHeightDp.dp
+
+    val bg = when {
+        !enabled -> TempoDecksColors.ControlDisabledBg
+        pressed -> accent.copy(alpha = 0.36f)
+        active -> accent.copy(alpha = 0.24f)
+        else -> TempoDecksColors.ControlIdleBg
+    }
+    val border = when {
+        !enabled -> TempoDecksColors.ControlDisabledBorder
+        pressed || active -> accent
+        else -> TempoDecksColors.PanelBorder
+    }
+    val tint = when {
+        !enabled -> TempoDecksColors.TextDisabled
+        active || pressed -> accent
+        else -> accent.copy(alpha = 0.88f)
+    }
+
+    Box(
+        modifier = modifier
+            .size(resolvedSize)
+            .clip(RoundedCornerShape(TempoDecksRadii.Xs))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(TempoDecksRadii.Xs))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(iconSize)
         )
     }
 }
@@ -137,6 +203,7 @@ fun TempoStatusBadge(
     accent: Color,
     active: Boolean,
     showLed: Boolean = true,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
@@ -149,6 +216,7 @@ fun TempoStatusBadge(
             .clip(RoundedCornerShape(TempoDecksRadii.Xs))
             .background(bgColor)
             .border(1.dp, borderColor, RoundedCornerShape(TempoDecksRadii.Xs))
+            .let { base -> if (onClick != null) base.clickable(onClick = onClick) else base }
             .padding(horizontal = TempoDecksSpacing.Sm, vertical = TempoDecksSpacing.Xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Xs)

@@ -35,8 +35,14 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.dskilushang.bpmdskstudio.audio.AudioBridge
 import com.dskilushang.bpmdskstudio.diagnostics.DiagnosticJournal
-import com.dskilushang.bpmdskstudio.ui.components.TempoHorizontalSlider
+import com.dskilushang.bpmdskstudio.ui.components.TempoActionButton
+import com.dskilushang.bpmdskstudio.ui.components.TempoButtonStyle
+import com.dskilushang.bpmdskstudio.ui.components.TempoStatusBadge
 import com.dskilushang.bpmdskstudio.ui.theme.ConsoleResponsiveCalculator
+import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
+import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksIcons
+import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksRadii
+import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksSpacing
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -971,6 +977,9 @@ private fun DeckStudioScreen(
             ConsoleResponsiveCalculator.calculate(maxWidth.value, maxHeight.value)
         }
         val compact = metrics.isCompact
+        val workspaceOpen = leftModule != null || rightModule != null
+        val topBtnHeight = if (compact) 22.dp else 26.dp
+
         TempoDecksTheme(metrics = metrics) {
             Column(
                 modifier = Modifier
@@ -981,73 +990,86 @@ private fun DeckStudioScreen(
                     ),
                 verticalArrangement = Arrangement.spacedBy(metrics.sectionGapDp.dp)
             ) {
-            // Top Console Header (status always visible)
+            // Top Console Header (Tempo Decks Pro Bar)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compact) 25.dp else 34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(PanelSurface)
-                    .border(1.dp, PanelBorder, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 8.dp),
+                    .height(metrics.topBarHeightDp.dp)
+                    .clip(RoundedCornerShape(TempoDecksRadii.Md))
+                    .background(TempoDecksColors.PanelSurface)
+                    .border(1.dp, TempoDecksColors.PanelBorder, RoundedCornerShape(TempoDecksRadii.Md))
+                    .padding(horizontal = TempoDecksSpacing.Md),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Sm)
             ) {
                 Text(
-                    "BPM-DSK STUDIO PRO",
-                    color = DeckAAccent,
-                    fontSize = if (compact) 11.sp else 14.sp,
+                    text = if (compact) "BPM-DSK PRO" else "BPM-DSK STUDIO PRO",
+                    color = TempoDecksColors.DeckAAccent,
+                    fontSize = if (compact) 11.sp else metrics.titleFontSp.sp,
                     fontWeight = FontWeight.Black,
+                    letterSpacing = 0.6.sp,
                     maxLines = 1
                 )
-                Box(Modifier.width(1.dp).height(14.dp).background(PanelBorder))
+                Box(Modifier.width(1.dp).height(16.dp).background(TempoDecksColors.PanelBorder))
                 Text(
-                    status,
-                    color = Color(0xFFD5E1EC),
-                    fontSize = if (compact) 9.sp else 11.sp,
+                    text = status,
+                    color = TempoDecksColors.TextSecondary,
+                    fontSize = metrics.microFontSp.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                if (!compact) {
-                    Text(engineVersion, color = Color(0xFF7D8FA3), fontSize = 9.sp, maxLines = 1)
+                if (metrics.showEngineVersionInTopBar) {
+                    Text(
+                        text = engineVersion,
+                        color = TempoDecksColors.TextHint,
+                        fontSize = metrics.microFontSp.sp,
+                        maxLines = 1
+                    )
                 }
                 Box {
-                    MiniPillButton(
-                        label = "MÉDIA ▾",
+                    TempoActionButton(
+                        label = "MÉDIA",
+                        accent = TempoDecksColors.SuccessAccent,
+                        style = TempoButtonStyle.PILL,
+                        icon = TempoDecksIcons.SampleGrid,
                         active = leftModule == WorkspaceModule.SAMPLES || rightModule == WorkspaceModule.SAMPLES,
-                        accent = SuccessAccent,
-                        height = if (compact) 19.dp else 24.dp,
+                        height = topBtnHeight,
+                        horizontalPadding = if (compact) 6.dp else 8.dp,
                         onClick = { mediaMenuOpen = true }
                     )
                     DropdownMenu(
                         expanded = mediaMenuOpen,
                         onDismissRequest = { mediaMenuOpen = false },
-                        modifier = Modifier.background(PanelElevated)
+                        modifier = Modifier.background(TempoDecksColors.PanelElevated)
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Sample Player (9 Pads)", color = SuccessAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                            leadingIcon = { Icon(TempoDecksIcons.SampleGrid, contentDescription = null, tint = TempoDecksColors.SuccessAccent, modifier = Modifier.size(16.dp)) },
+                            text = { Text("Sample Player (9 Pads)", color = TempoDecksColors.SuccessAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
                             onClick = {
                                 openModuleInWorkspace(WorkspaceModule.SAMPLES)
                                 mediaMenuOpen = false
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Playlist (Multi-Playlists)", color = DeckAAccent, fontSize = 11.sp) },
+                            leadingIcon = { Icon(TempoDecksIcons.Playlist, contentDescription = null, tint = TempoDecksColors.DeckAAccent, modifier = Modifier.size(16.dp)) },
+                            text = { Text("Playlist (Multi-Playlists)", color = TempoDecksColors.DeckAAccent, fontSize = 12.sp) },
                             onClick = {
                                 openModuleInWorkspace(WorkspaceModule.PLAYLIST)
                                 mediaMenuOpen = false
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Bibliothèque musicale", color = DeckBAccent, fontSize = 11.sp) },
+                            leadingIcon = { Icon(TempoDecksIcons.Library, contentDescription = null, tint = TempoDecksColors.DeckBAccent, modifier = Modifier.size(16.dp)) },
+                            text = { Text("Bibliothèque musicale", color = TempoDecksColors.DeckBAccent, fontSize = 12.sp) },
                             onClick = {
                                 openModuleInWorkspace(WorkspaceModule.LIBRARY)
                                 mediaMenuOpen = false
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Égaliseur / Gain (EQ)", color = Color.White, fontSize = 11.sp) },
+                            leadingIcon = { Icon(TempoDecksIcons.Equalizer, contentDescription = null, tint = TempoDecksColors.TextPrimary, modifier = Modifier.size(16.dp)) },
+                            text = { Text("Égaliseur / Gain (EQ)", color = TempoDecksColors.TextPrimary, fontSize = 12.sp) },
                             onClick = {
                                 openModuleInWorkspace(WorkspaceModule.EQ_FX)
                                 mediaMenuOpen = false
@@ -1056,20 +1078,23 @@ private fun DeckStudioScreen(
                     }
                 }
                 Box {
-                    MiniPillButton(
-                        label = "FENÊTRES ▾",
-                        active = false,
-                        accent = Color(0xFFB8C5D4),
-                        height = if (compact) 19.dp else 24.dp,
+                    TempoActionButton(
+                        label = if (compact) "VUE" else "FENÊTRES",
+                        accent = TempoDecksColors.TextMuted,
+                        style = TempoButtonStyle.PILL,
+                        icon = TempoDecksIcons.LayoutSplit,
+                        active = !workspaceOpen,
+                        height = topBtnHeight,
+                        horizontalPadding = if (compact) 6.dp else 8.dp,
                         onClick = { windowMenuOpen = true }
                     )
                     DropdownMenu(
                         expanded = windowMenuOpen,
                         onDismissRequest = { windowMenuOpen = false },
-                        modifier = Modifier.background(PanelElevated)
+                        modifier = Modifier.background(TempoDecksColors.PanelElevated)
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Disposition initiale (Playlist + Biblio)", color = DeckAAccent, fontSize = 11.sp) },
+                            text = { Text("Disposition initiale (Playlist + Biblio)", color = TempoDecksColors.DeckAAccent, fontSize = 12.sp) },
                             onClick = {
                                 leftModule = WorkspaceModule.PLAYLIST
                                 rightModule = WorkspaceModule.LIBRARY
@@ -1077,7 +1102,7 @@ private fun DeckStudioScreen(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Playlist + Sample Player (9 Pads)", color = SuccessAccent, fontSize = 11.sp) },
+                            text = { Text("Playlist + Sample Player (9 Pads)", color = TempoDecksColors.SuccessAccent, fontSize = 12.sp) },
                             onClick = {
                                 leftModule = WorkspaceModule.PLAYLIST
                                 rightModule = WorkspaceModule.SAMPLES
@@ -1085,7 +1110,7 @@ private fun DeckStudioScreen(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Bibliothèque + Sample Player (9 Pads)", color = DeckBAccent, fontSize = 11.sp) },
+                            text = { Text("Bibliothèque + Sample Player (9 Pads)", color = TempoDecksColors.DeckBAccent, fontSize = 12.sp) },
                             onClick = {
                                 leftModule = WorkspaceModule.LIBRARY
                                 rightModule = WorkspaceModule.SAMPLES
@@ -1093,7 +1118,7 @@ private fun DeckStudioScreen(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Sample Player (pleine largeur)", color = Color.White, fontSize = 11.sp) },
+                            text = { Text("Sample Player (pleine largeur)", color = TempoDecksColors.TextPrimary, fontSize = 12.sp) },
                             onClick = {
                                 leftModule = WorkspaceModule.SAMPLES
                                 rightModule = null
@@ -1102,14 +1127,14 @@ private fun DeckStudioScreen(
                         )
                         if (leftModule != null && rightModule != null) {
                             DropdownMenuItem(
-                                text = { Text("Agrandir volet gauche", color = Color(0xFFD5E1EC), fontSize = 11.sp) },
+                                text = { Text("Agrandir volet gauche", color = TempoDecksColors.TextSecondary, fontSize = 12.sp) },
                                 onClick = {
                                     rightModule = null
                                     windowMenuOpen = false
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Agrandir volet droit", color = Color(0xFFD5E1EC), fontSize = 11.sp) },
+                                text = { Text("Agrandir volet droit", color = TempoDecksColors.TextSecondary, fontSize = 12.sp) },
                                 onClick = {
                                     leftModule = null
                                     windowMenuOpen = false
@@ -1117,7 +1142,7 @@ private fun DeckStudioScreen(
                             )
                         }
                         DropdownMenuItem(
-                            text = { Text("Masquer les panneaux inférieurs", color = DangerAccent, fontSize = 11.sp) },
+                            text = { Text("Masquer les panneaux inférieurs", color = TempoDecksColors.DangerAccent, fontSize = 12.sp) },
                             onClick = {
                                 leftModule = null
                                 rightModule = null
@@ -1126,18 +1151,20 @@ private fun DeckStudioScreen(
                         )
                     }
                 }
-                MiniPillButton(
+                TempoStatusBadge(
                     label = if (engineReady) "AUDIO OK" else "INIT AUDIO",
+                    accent = if (engineReady) TempoDecksColors.SuccessAccent else TempoDecksColors.DeckAAccent,
                     active = engineReady,
-                    accent = if (engineReady) SuccessAccent else DeckAAccent,
-                    height = if (compact) 19.dp else 24.dp,
+                    showLed = true,
                     onClick = { scope.launch { ensureEngineReady() } }
                 )
-                MiniPillButton(
+                TempoActionButton(
                     label = "LOGS",
-                    active = false,
-                    accent = DeckBAccent,
-                    height = if (compact) 19.dp else 24.dp,
+                    accent = TempoDecksColors.DeckBAccent,
+                    style = TempoButtonStyle.PILL,
+                    icon = TempoDecksIcons.Terminal,
+                    height = topBtnHeight,
+                    horizontalPadding = if (compact) 6.dp else 8.dp,
                     onClick = {
                         journalContent = readJournal()
                         showJournal = true
@@ -1146,9 +1173,10 @@ private fun DeckStudioScreen(
             }
 
             // Upper Pro Console: DECK A | MIXER CENTRAL | DECK B
+            // Expands cleanly when the lower workspace is collapsed to its dock bar.
             Row(
                 modifier = Modifier
-                    .weight(metrics.upperConsoleWeightOpen)
+                    .weight(if (workspaceOpen) metrics.upperConsoleWeightOpen else 1f)
                     .fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(metrics.sectionGapDp.dp)
             ) {
@@ -1156,8 +1184,7 @@ private fun DeckStudioScreen(
                     title = "DECK A",
                     state = deckA,
                     positionProvider = { telemetry.deckAPositionSeconds },
-                    accent = DeckAAccent,
-                    compact = compact,
+                    accent = TempoDecksColors.DeckAAccent,
                     onSeek = { value ->
                         if (engineReady) AudioBridge.nativeSeekDeck(0, value.toDouble())
                         telemetry.setPositionForDeck(0, value)
@@ -1248,8 +1275,7 @@ private fun DeckStudioScreen(
                     title = "DECK B",
                     state = deckB,
                     positionProvider = { telemetry.deckBPositionSeconds },
-                    accent = DeckBAccent,
-                    compact = compact,
+                    accent = TempoDecksColors.DeckBAccent,
                     onSeek = { value ->
                         if (engineReady) AudioBridge.nativeSeekDeck(1, value.toDouble())
                         telemetry.setPositionForDeck(1, value)
@@ -1267,7 +1293,7 @@ private fun DeckStudioScreen(
                 )
             }
 
-            // Lower Independent Dual-Pane Modular Workspace
+            // Lower Independent Dual-Pane Modular Workspace (collapses cleanly to dock height when closed)
             WorkspaceArea(
                 leftModule = leftModule,
                 rightModule = rightModule,
@@ -1370,7 +1396,11 @@ private fun DeckStudioScreen(
                 onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
                 onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },
                 onResetEq = { handleResetEq() },
-                modifier = Modifier.weight(metrics.lowerWorkspaceWeightOpen)
+                modifier = if (workspaceOpen) {
+                    Modifier.weight(metrics.lowerWorkspaceWeightOpen)
+                } else {
+                    Modifier.height(metrics.collapsedDockHeightDp.dp)
+                }
             )
             }
         }
@@ -1379,216 +1409,81 @@ private fun DeckStudioScreen(
     if (showJournal) {
         AlertDialog(
             onDismissRequest = { showJournal = false },
-            title = { Text("JOURNAL DE DIAGNOSTIC") },
-            text = {
-                Text(
-                    journalContent.ifBlank { "Aucun événement enregistré." },
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    color = Color(0xFFD5E1E8),
-                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showJournal = false }) { Text("FERMER") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = copyJournal) { Text("COPIER") }
-                    TextButton(onClick = {
-                        clearJournal()
-                        journalContent = readJournal()
-                    }) { Text("EFFACER") }
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Sm)
+                ) {
+                    Icon(
+                        imageVector = TempoDecksIcons.Terminal,
+                        contentDescription = null,
+                        tint = TempoDecksColors.DeckAAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "JOURNAL DE DIAGNOSTIC",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.5.sp
+                    )
                 }
             },
-            containerColor = PanelSurface,
-            titleContentColor = DeckAAccent,
-            textContentColor = Color.White
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 320.dp)
+                        .clip(RoundedCornerShape(TempoDecksRadii.Sm))
+                        .background(TempoDecksColors.LcdBg)
+                        .border(1.dp, TempoDecksColors.LcdBorder, RoundedCornerShape(TempoDecksRadii.Sm))
+                        .padding(TempoDecksSpacing.Md)
+                ) {
+                    Text(
+                        text = journalContent.ifBlank { "Aucun événement enregistré." },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        color = TempoDecksColors.TextSecondary,
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    )
+                }
+            },
+            confirmButton = {
+                TempoActionButton(
+                    label = "FERMER",
+                    accent = TempoDecksColors.DeckAAccent,
+                    style = TempoButtonStyle.PRIMARY,
+                    height = 32.dp,
+                    onClick = { showJournal = false }
+                )
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Sm)) {
+                    TempoActionButton(
+                        label = "COPIER",
+                        accent = TempoDecksColors.DeckBAccent,
+                        style = TempoButtonStyle.SECONDARY,
+                        height = 32.dp,
+                        onClick = copyJournal
+                    )
+                    TempoActionButton(
+                        label = "EFFACER",
+                        accent = TempoDecksColors.DangerAccent,
+                        style = TempoButtonStyle.SECONDARY,
+                        icon = TempoDecksIcons.Trash,
+                        height = 32.dp,
+                        onClick = {
+                            clearJournal()
+                            journalContent = readJournal()
+                        }
+                    )
+                }
+            },
+            containerColor = TempoDecksColors.PanelSurface,
+            titleContentColor = TempoDecksColors.DeckAAccent,
+            textContentColor = TempoDecksColors.TextPrimary
         )
     }
 }
 
 private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
-@Composable
-private fun DeckPanel(
-    title: String,
-    state: DeckUiState,
-    positionProvider: () -> Float,
-    accent: Color,
-    compact: Boolean,
-    onSeek: (Float) -> Unit,
-    onLoad: () -> Unit,
-    onPlay: () -> Unit,
-    onPause: () -> Unit,
-    onStop: () -> Unit,
-    onCue: () -> Unit,
-    onCup: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(10.dp))
-            .background(PanelSurface)
-            .border(1.dp, if (state.playing) accent.copy(alpha = 0.65f) else PanelBorder, RoundedCornerShape(10.dp))
-            .padding(horizontal = if (compact) 7.dp else 12.dp, vertical = if (compact) 5.dp else 9.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp)
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                title,
-                color = accent,
-                fontSize = if (compact) 11.sp else 15.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 0.6.sp
-            )
-            val statusLabel = when {
-                state.loading -> "LOAD…"
-                state.playing -> "PLAY"
-                state.loaded -> "READY"
-                else -> "EMPTY"
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (state.playing) accent.copy(alpha = 0.22f) else PanelElevated)
-                    .border(1.dp, if (state.playing) accent else PanelBorder, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
-            ) {
-                Text(
-                    statusLabel,
-                    color = if (state.playing) accent else Color(0xFF9FB0C2),
-                    fontSize = if (compact) 7.sp else 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFF0A0E14))
-                .border(1.dp, Color(0xFF232D3B), RoundedCornerShape(6.dp))
-                .padding(horizontal = 7.dp, vertical = if (compact) 4.dp else 6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                state.fileName,
-                color = Color.White,
-                fontSize = if (compact) 9.sp else 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DeckElapsedDurationReadout(
-                    positionProvider = positionProvider,
-                    durationSeconds = state.durationSeconds,
-                    accent = accent,
-                    compact = compact
-                )
-                Text(
-                    "CUE ${DjConsoleMath.formatDeckTime(state.cueSeconds)}",
-                    color = if (state.cueSeconds > 0f) DangerAccent else Color(0xFF6B7B8C),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = if (compact) 8.sp else 10.sp
-                )
-            }
-        }
-
-        TempoHorizontalSlider(
-            valueProvider = { positionProvider().coerceIn(0f, state.durationSeconds.coerceAtLeast(0.01f)) },
-            valueRange = 0f..state.durationSeconds.coerceAtLeast(0.01f),
-            accent = accent,
-            markerValue = if (state.loaded) state.cueSeconds else null,
-            enabled = state.loaded && state.durationSeconds > 0f,
-            onValueChange = onSeek,
-            modifier = Modifier.fillMaxWidth().height(if (compact) 18.dp else 24.dp)
-        )
-
-        Spacer(Modifier.weight(1f))
-
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            DeckPadButton("LOAD", accent, enabled = !state.loading, highlighted = false, compact = compact, onClick = onLoad, modifier = Modifier.weight(1f))
-            DeckPadButton("CUE", DangerAccent, enabled = state.loaded && !state.loading, highlighted = state.cueSeconds > 0f, compact = compact, onClick = onCue, modifier = Modifier.weight(1f))
-            DeckPadButton("CUP", accent, enabled = state.loaded && !state.loading, highlighted = false, compact = compact, onClick = onCup, modifier = Modifier.weight(1f))
-        }
-
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            DeckPadButton("PLAY", SuccessAccent, enabled = state.loaded && !state.playing && !state.loading, highlighted = state.playing, compact = compact, onClick = onPlay, modifier = Modifier.weight(1f))
-            DeckPadButton("PAUSE", accent, enabled = state.playing, highlighted = false, compact = compact, onClick = onPause, modifier = Modifier.weight(1f))
-            DeckPadButton("STOP", Color(0xFFB8C5D4), enabled = state.loaded && !state.loading, highlighted = false, compact = compact, onClick = onStop, modifier = Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun DeckElapsedDurationReadout(
-    positionProvider: () -> Float,
-    durationSeconds: Float,
-    accent: Color,
-    compact: Boolean
-) {
-    Text(
-        "${DjConsoleMath.formatDeckTime(positionProvider())} / ${DjConsoleMath.formatDeckTime(durationSeconds)}",
-        color = accent,
-        fontFamily = FontFamily.Monospace,
-        fontSize = if (compact) 9.sp else 12.sp,
-        fontWeight = FontWeight.Bold
-    )
-}
-
-@Composable
-private fun DeckPadButton(
-    label: String,
-    accent: Color,
-    enabled: Boolean,
-    highlighted: Boolean,
-    compact: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val bg = when {
-        highlighted -> accent.copy(alpha = 0.30f)
-        enabled -> accent.copy(alpha = 0.14f)
-        else -> Color(0xFF1A212B)
-    }
-    val border = when {
-        highlighted -> accent
-        enabled -> accent.copy(alpha = 0.45f)
-        else -> Color(0xFF26303D)
-    }
-    Box(
-        modifier = modifier
-            .height(if (compact) 25.dp else 34.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(6.dp))
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            label,
-            color = if (enabled || highlighted) accent else Color(0xFF5A6878),
-            fontSize = if (compact) 8.sp else 11.sp,
-            fontWeight = FontWeight.Black,
-            maxLines = 1
-        )
-    }
-}
