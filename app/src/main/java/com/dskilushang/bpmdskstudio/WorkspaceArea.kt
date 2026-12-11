@@ -55,6 +55,7 @@ import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksIcons
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksRadii
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksSpacing
+import java.util.Locale
 
 internal enum class WorkspaceModule(val label: String, val description: String, val ready: Boolean) {
     PLAYLIST("PLAYLIST", "Gestion multi-playlists, recherche, tri manuel et import/export JSON.", true),
@@ -89,8 +90,8 @@ internal object WorkspaceMetadataFormatter {
         if (track.bpm != null && track.bpm.isFinite() && track.bpm > 0.0) {
             parts.add(DjConsoleMath.formatOptionalBpm(track.bpm))
         }
-        val fmt = track.displayFormat()
-        if (fmt.isNotBlank() && fmt != "AUDIO") {
+        val fmt = track.format?.trim()?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT)
+        if (fmt != null && fmt != "AUDIO" && fmt != LibraryTrack.UNKNOWN_FORMAT.uppercase(Locale.ROOT)) {
             parts.add(fmt)
         }
         return parts.joinToString(" · ")
