@@ -19,13 +19,11 @@ std::string fromJavaString(JNIEnv* env, jstring value) {
     env->ReleaseStringUTFChars(value, chars);
     return result;
 }
-}
+} // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeInitialize(
     JNIEnv* env, jobject) {
-    // Android JUCE/JNI setup is completed by com.rmsl.juce.Java.initialiseJUCE
-    // before this method is called. Only now may JUCE objects be constructed.
     __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "JNI nativeInitialize entered.");
     try {
         getAudioEngine().initialise();
@@ -43,7 +41,7 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeInitialize(
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetEngineVersion(
     JNIEnv* env, jobject) {
-    return toJavaString(env, "BPM-DSK JUCE 9.0.6 · Dual Deck Engine");
+    return toJavaString(env, "BPM-DSK JUCE 9.0.6 · Dual Deck + Mixer EQ");
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -70,10 +68,82 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeStopDeck(
     getAudioEngine().stopDeck(deckIndex);
 }
 
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeCueDeck(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().cueDeck(deckIndex);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeCupDeck(
+    JNIEnv* env, jobject, jint deckIndex) {
+    return toJavaString(env, getAudioEngine().cupDeck(deckIndex));
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckCueSeconds(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckCueSeconds(deckIndex);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetCrossfader(
     JNIEnv*, jobject, jfloat value) {
     getAudioEngine().setCrossfader(value);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetCrossfader(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getCrossfader();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeTriggerAutoFade(
+    JNIEnv*, jobject, jfloat targetValue, jfloat durationSeconds) {
+    getAudioEngine().triggerAutoFade(targetValue, durationSeconds);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsAutoFadeActive(
+    JNIEnv*, jobject) {
+    return getAudioEngine().isAutoFadeActive() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckVolume(
+    JNIEnv*, jobject, jint deckIndex, jfloat volume) {
+    getAudioEngine().setDeckVolume(deckIndex, volume);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckGainDb(
+    JNIEnv*, jobject, jint deckIndex, jfloat gainDb) {
+    getAudioEngine().setDeckGainDb(deckIndex, gainDb);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetMasterVolume(
+    JNIEnv*, jobject, jfloat volume) {
+    getAudioEngine().setMasterVolume(volume);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckEq(
+    JNIEnv*, jobject, jint deckIndex, jint band, jfloat gainDb) {
+    getAudioEngine().setDeckEq(deckIndex, band, gainDb);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckLevel(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckLevel(deckIndex);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetMasterLevel(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getMasterLevel();
 }
 
 extern "C" JNIEXPORT jdouble JNICALL

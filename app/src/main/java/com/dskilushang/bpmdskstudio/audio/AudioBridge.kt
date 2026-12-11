@@ -5,10 +5,11 @@ import com.rmsl.juce.Java as JuceJava
 import com.dskilushang.bpmdskstudio.diagnostics.DiagnosticJournal
 
 /**
- * Single JNI boundary for the JUCE engine and both playback decks.
- * Audio decoding and mixing are owned by native C++.
+ * Single JNI boundary for the JUCE engine, dual decks and central mixer DSP.
+ * Audio decoding, EQ and mixing are owned by native C++.
  */
 object AudioBridge {
+    @Volatile
     private var juceSubsystemInitialized = false
 
     init {
@@ -16,6 +17,8 @@ object AudioBridge {
         System.loadLibrary("bpmengine")
         DiagnosticJournal.write("INFO", "Bibliothèque native bpmengine chargée.")
     }
+
+    fun isSubsystemInitialized(): Boolean = juceSubsystemInitialized
 
     /**
      * JUCE's Android JNI classes must be registered before any other JUCE API
@@ -41,7 +44,23 @@ object AudioBridge {
     external fun nativePlayDeck(deckIndex: Int): String
     external fun nativePauseDeck(deckIndex: Int)
     external fun nativeStopDeck(deckIndex: Int)
+    external fun nativeCueDeck(deckIndex: Int): Double
+    external fun nativeCupDeck(deckIndex: Int): String
+    external fun nativeGetDeckCueSeconds(deckIndex: Int): Double
+
     external fun nativeSetCrossfader(value: Float)
+    external fun nativeGetCrossfader(): Float
+    external fun nativeTriggerAutoFade(targetValue: Float, durationSeconds: Float)
+    external fun nativeIsAutoFadeActive(): Boolean
+
+    external fun nativeSetDeckVolume(deckIndex: Int, volume: Float)
+    external fun nativeSetDeckGainDb(deckIndex: Int, gainDb: Float)
+    external fun nativeSetMasterVolume(volume: Float)
+    external fun nativeSetDeckEq(deckIndex: Int, band: Int, gainDb: Float)
+
+    external fun nativeGetDeckLevel(deckIndex: Int): Float
+    external fun nativeGetMasterLevel(): Float
+
     external fun nativeGetDeckPositionSeconds(deckIndex: Int): Double
     external fun nativeGetDeckDurationSeconds(deckIndex: Int): Double
     external fun nativeSeekDeck(deckIndex: Int, positionSeconds: Double)
