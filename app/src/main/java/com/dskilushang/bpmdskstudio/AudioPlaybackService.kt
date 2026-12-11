@@ -156,7 +156,8 @@ class AudioPlaybackService : Service() {
         if (!AudioBridge.isSubsystemInitialized()) return
         val deckAPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(0) }.getOrDefault(false)
         val deckBPlaying = runCatching { AudioBridge.nativeIsDeckPlaying(1) }.getOrDefault(false)
-        if (!deckAPlaying && !deckBPlaying) {
+        val samplesPlaying = runCatching { AudioBridge.nativeGetSamplePadsPlayingMask() != 0 }.getOrDefault(false)
+        if (!deckAPlaying && !deckBPlaying && !samplesPlaying) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

@@ -3,6 +3,7 @@ package com.dskilushang.bpmdskstudio
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,17 +21,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 internal enum class WorkspaceModule(val label: String, val description: String, val ready: Boolean) {
     PLAYLIST("PLAYLIST", "Gestion multi-playlists, recherche, tri manuel et import/export JSON.", true),
     LIBRARY("BIBLIOTHÈQUE", "Catalogue audio, recherche titre/artiste/album, tri et réassociation.", true),
+    SAMPLES("SAMPLE PLAYER", "9 pads audio indépendants (One Shot / Hold / Loop) mixés dans le Master.", true),
     EQ_FX("EQ / FX", "Égalisation 3 bandes (HI / MID / LOW) et gain des Decks A & B.", true),
-    SAMPLES("SAMPLE PLAYER", "9 pads indépendants avec déclenchement audio et volume.", false),
     LOOP("LOOP SAMPLER", "Création et déclenchement de boucles rythmiques.", false),
     SAMPLE_EDITOR("SAMPLE EDITOR", "Découpe, ajustement et préparation des échantillons.", false),
     BPM("BPM / OUTILS", "Compteur BPM, synchronisation et beatmatching.", false),
@@ -39,8 +42,13 @@ internal enum class WorkspaceModule(val label: String, val description: String, 
 
 @Composable
 internal fun WorkspaceArea(
+    leftModule: WorkspaceModule?,
+    rightModule: WorkspaceModule?,
+    onLeftModuleChange: (WorkspaceModule?) -> Unit,
+    onRightModuleChange: (WorkspaceModule?) -> Unit,
     snapshot: LibrarySnapshot,
     libraryBusy: Boolean,
+    samplePads: List<SamplePadConfig>,
     deckAEq: DeckEqState,
     deckBEq: DeckEqState,
     compact: Boolean,
@@ -59,17 +67,23 @@ internal fun WorkspaceArea(
     onBatchRelinkMissing: () -> Unit,
     onExportActivePlaylist: () -> Unit,
     onImportPlaylistJson: () -> Unit,
+    onLoadSamplePad: (Int) -> Unit,
+    onTriggerSamplePad: (Int) -> Unit,
+    onReleaseSamplePad: (Int) -> Unit,
+    onStopSamplePad: (Int) -> Unit,
+    onStopAllSamplePads: () -> Unit,
+    onSamplePadVolumeChange: (Int, Float) -> Unit,
+    onSamplePadModeChange: (Int, SampleTriggerMode) -> Unit,
+    onClearSamplePad: (Int) -> Unit,
     onDeckGainChange: (Int, Float) -> Unit,
     onDeckEqChange: (Int, Int, Float) -> Unit,
     onResetEq: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var leftModule by remember { mutableStateOf<WorkspaceModule?>(WorkspaceModule.PLAYLIST) }
-    var rightModule by remember { mutableStateOf<WorkspaceModule?>(WorkspaceModule.LIBRARY) }
-
     fun reopenSecondPane(current: WorkspaceModule): WorkspaceModule =
         when (current) {
             WorkspaceModule.PLAYLIST -> WorkspaceModule.LIBRARY
+            WorkspaceModule.LIBRARY -> WorkspaceModule.SAMPLES
             else -> WorkspaceModule.PLAYLIST
         }
 
@@ -79,16 +93,17 @@ internal fun WorkspaceArea(
     ) {
         if (leftModule != null) {
             WorkspacePane(
-                module = leftModule!!,
+                module = leftModule,
                 compact = compact,
                 canSplit = rightModule == null,
                 snapshot = snapshot,
                 libraryBusy = libraryBusy,
+                samplePads = samplePads,
                 deckAEq = deckAEq,
                 deckBEq = deckBEq,
-                onSelect = { leftModule = it },
-                onSplit = { rightModule = reopenSecondPane(leftModule!!) },
-                onClose = { leftModule = null },
+                onSelect = { onLeftModuleChange(it) },
+                onSplit = { onRightModuleChange(reopenSecondPane(leftModule)) },
+                onClose = { onLeftModuleChange(null) },
                 onSelectPlaylist = onSelectPlaylist,
                 onCreatePlaylist = onCreatePlaylist,
                 onRenamePlaylist = onRenamePlaylist,
@@ -104,6 +119,14 @@ internal fun WorkspaceArea(
                 onBatchRelinkMissing = onBatchRelinkMissing,
                 onExportActivePlaylist = onExportActivePlaylist,
                 onImportPlaylistJson = onImportPlaylistJson,
+                onLoadSamplePad = onLoadSamplePad,
+                onTriggerSamplePad = onTriggerSamplePad,
+                onReleaseSamplePad = onReleaseSamplePad,
+                onStopSamplePad = onStopSamplePad,
+                onStopAllSamplePads = onStopAllSamplePads,
+                onSamplePadVolumeChange = onSamplePadVolumeChange,
+                onSamplePadModeChange = onSamplePadModeChange,
+                onClearSamplePad = onClearSamplePad,
                 onDeckGainChange = onDeckGainChange,
                 onDeckEqChange = onDeckEqChange,
                 onResetEq = onResetEq,
@@ -112,16 +135,17 @@ internal fun WorkspaceArea(
         }
         if (rightModule != null) {
             WorkspacePane(
-                module = rightModule!!,
+                module = rightModule,
                 compact = compact,
                 canSplit = leftModule == null,
                 snapshot = snapshot,
                 libraryBusy = libraryBusy,
+                samplePads = samplePads,
                 deckAEq = deckAEq,
                 deckBEq = deckBEq,
-                onSelect = { rightModule = it },
-                onSplit = { leftModule = reopenSecondPane(rightModule!!) },
-                onClose = { rightModule = null },
+                onSelect = { onRightModuleChange(it) },
+                onSplit = { onLeftModuleChange(reopenSecondPane(rightModule)) },
+                onClose = { onRightModuleChange(null) },
                 onSelectPlaylist = onSelectPlaylist,
                 onCreatePlaylist = onCreatePlaylist,
                 onRenamePlaylist = onRenamePlaylist,
@@ -137,6 +161,14 @@ internal fun WorkspaceArea(
                 onBatchRelinkMissing = onBatchRelinkMissing,
                 onExportActivePlaylist = onExportActivePlaylist,
                 onImportPlaylistJson = onImportPlaylistJson,
+                onLoadSamplePad = onLoadSamplePad,
+                onTriggerSamplePad = onTriggerSamplePad,
+                onReleaseSamplePad = onReleaseSamplePad,
+                onStopSamplePad = onStopSamplePad,
+                onStopAllSamplePads = onStopAllSamplePads,
+                onSamplePadVolumeChange = onSamplePadVolumeChange,
+                onSamplePadModeChange = onSamplePadModeChange,
+                onClearSamplePad = onClearSamplePad,
                 onDeckGainChange = onDeckGainChange,
                 onDeckEqChange = onDeckEqChange,
                 onResetEq = onResetEq,
@@ -163,14 +195,15 @@ internal fun WorkspaceArea(
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     MiniPillButton("PLAYLIST + BIBLIOTHÈQUE", active = true, accent = DeckAAccent, height = 24.dp, onClick = {
-                        leftModule = WorkspaceModule.PLAYLIST
-                        rightModule = WorkspaceModule.LIBRARY
+                        onLeftModuleChange(WorkspaceModule.PLAYLIST)
+                        onRightModuleChange(WorkspaceModule.LIBRARY)
                     })
-                    MiniPillButton("BIBLIOTHÈQUE", active = false, accent = DeckBAccent, height = 24.dp, onClick = {
-                        leftModule = WorkspaceModule.LIBRARY
+                    MiniPillButton("SAMPLE PLAYER 9 PADS", active = true, accent = SuccessAccent, height = 24.dp, onClick = {
+                        onLeftModuleChange(WorkspaceModule.PLAYLIST)
+                        onRightModuleChange(WorkspaceModule.SAMPLES)
                     })
                     MiniPillButton("EQ / FX", active = false, accent = DeckBAccent, height = 24.dp, onClick = {
-                        leftModule = WorkspaceModule.EQ_FX
+                        onLeftModuleChange(WorkspaceModule.EQ_FX)
                     })
                 }
             }
@@ -185,6 +218,7 @@ private fun WorkspacePane(
     canSplit: Boolean,
     snapshot: LibrarySnapshot,
     libraryBusy: Boolean,
+    samplePads: List<SamplePadConfig>,
     deckAEq: DeckEqState,
     deckBEq: DeckEqState,
     onSelect: (WorkspaceModule) -> Unit,
@@ -205,6 +239,14 @@ private fun WorkspacePane(
     onBatchRelinkMissing: () -> Unit,
     onExportActivePlaylist: () -> Unit,
     onImportPlaylistJson: () -> Unit,
+    onLoadSamplePad: (Int) -> Unit,
+    onTriggerSamplePad: (Int) -> Unit,
+    onReleaseSamplePad: (Int) -> Unit,
+    onStopSamplePad: (Int) -> Unit,
+    onStopAllSamplePads: () -> Unit,
+    onSamplePadVolumeChange: (Int, Float) -> Unit,
+    onSamplePadModeChange: (Int, SampleTriggerMode) -> Unit,
+    onClearSamplePad: (Int) -> Unit,
     onDeckGainChange: (Int, Float) -> Unit,
     onDeckEqChange: (Int, Int, Float) -> Unit,
     onResetEq: () -> Unit,
@@ -213,6 +255,7 @@ private fun WorkspacePane(
     var menuExpanded by remember { mutableStateOf(false) }
     val activePlaylist = snapshot.activePlaylist()
     val activeTracks = snapshot.tracksForPlaylist(activePlaylist.id)
+    val activeSampleCount = samplePads.count { it.playing }
 
     Column(
         modifier = modifier
@@ -241,7 +284,11 @@ private fun WorkspacePane(
                 ) {
                     Text(
                         "${module.label} ▾",
-                        color = if (module == WorkspaceModule.LIBRARY) DeckBAccent else DeckAAccent,
+                        color = when (module) {
+                            WorkspaceModule.LIBRARY -> DeckBAccent
+                            WorkspaceModule.SAMPLES -> SuccessAccent
+                            else -> DeckAAccent
+                        },
                         fontSize = if (compact) 8.sp else 10.sp,
                         fontWeight = FontWeight.Black,
                         maxLines = 1
@@ -249,6 +296,12 @@ private fun WorkspacePane(
                     when (module) {
                         WorkspaceModule.PLAYLIST -> Text("(${activeTracks.size})", color = Color(0xFF9FB0C2), fontSize = if (compact) 8.sp else 9.sp)
                         WorkspaceModule.LIBRARY -> Text("(${snapshot.library.size})", color = Color(0xFF9FB0C2), fontSize = if (compact) 8.sp else 9.sp)
+                        WorkspaceModule.SAMPLES -> Text(
+                            if (activeSampleCount > 0) "($activeSampleCount ▶)" else "(${samplePads.count { it.hasAssignedSample }}/9)",
+                            color = if (activeSampleCount > 0) SuccessAccent else Color(0xFF9FB0C2),
+                            fontSize = if (compact) 8.sp else 9.sp,
+                            fontWeight = if (activeSampleCount > 0) FontWeight.Bold else FontWeight.Normal
+                        )
                         else -> Unit
                     }
                 }
@@ -288,6 +341,15 @@ private fun WorkspacePane(
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (module == WorkspaceModule.SAMPLES) {
+                    MiniPillButton(
+                        label = if (activeSampleCount > 0) "STOP ALL ($activeSampleCount)" else "STOP ALL",
+                        active = activeSampleCount > 0,
+                        accent = DangerAccent,
+                        height = 18.dp,
+                        onClick = onStopAllSamplePads
+                    )
+                }
                 if (module == WorkspaceModule.EQ_FX) {
                     MiniPillButton("0dB", active = false, accent = Color(0xFFB8C5D4), height = 18.dp, onClick = onResetEq)
                 }
@@ -342,6 +404,17 @@ private fun WorkspacePane(
                     onBatchRelink = onBatchRelinkMissing,
                     onExportPlaylist = onExportActivePlaylist,
                     onImportPlaylist = onImportPlaylistJson
+                )
+                WorkspaceModule.SAMPLES -> SamplePlayerWorkspaceContent(
+                    pads = samplePads,
+                    compact = compact,
+                    onLoadPad = onLoadSamplePad,
+                    onTriggerPad = onTriggerSamplePad,
+                    onReleasePad = onReleaseSamplePad,
+                    onStopPad = onStopSamplePad,
+                    onVolumeChange = onSamplePadVolumeChange,
+                    onModeChange = onSamplePadModeChange,
+                    onClearPad = onClearSamplePad
                 )
                 WorkspaceModule.EQ_FX -> Column(
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
@@ -811,6 +884,341 @@ private fun RowActionBtn(
             fontSize = if (compact) 8.sp else 10.sp,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+@Composable
+private fun SamplePlayerWorkspaceContent(
+    pads: List<SamplePadConfig>,
+    compact: Boolean,
+    onLoadPad: (Int) -> Unit,
+    onTriggerPad: (Int) -> Unit,
+    onReleasePad: (Int) -> Unit,
+    onStopPad: (Int) -> Unit,
+    onVolumeChange: (Int, Float) -> Unit,
+    onModeChange: (Int, SampleTriggerMode) -> Unit,
+    onClearPad: (Int) -> Unit
+) {
+    val normalized = remember(pads) { SamplePadJsonCodec.normalize(pads) }
+    var selectedPadIndex by remember { mutableIntStateOf(0) }
+    val selected = normalized[selectedPadIndex.coerceIn(0, SamplePadEngineMath.PAD_COUNT - 1)]
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)
+    ) {
+        // Selected Pad Control Strip: Pad ID, Mode (1-SH/HOLD/LOOP), Individual Volume, LOAD, PLAY, STOP, CLR
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(5.dp))
+                .background(PanelElevated)
+                .border(1.dp, PanelBorder, RoundedCornerShape(5.dp))
+                .padding(horizontal = 5.dp, vertical = if (compact) 2.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                "P${selected.padIndex + 1}",
+                color = if (selected.playing) SuccessAccent else DeckAAccent,
+                fontSize = if (compact) 8.sp else 10.sp,
+                fontWeight = FontWeight.Black
+            )
+            MiniPillButton(
+                label = selected.triggerMode.shortLabel,
+                active = true,
+                accent = when (selected.triggerMode) {
+                    SampleTriggerMode.ONE_SHOT -> DeckAAccent
+                    SampleTriggerMode.HOLD -> DeckBAccent
+                    SampleTriggerMode.LOOP -> SuccessAccent
+                },
+                height = if (compact) 18.dp else 22.dp,
+                onClick = { onModeChange(selected.padIndex, selected.triggerMode.next()) }
+            )
+            Text(
+                "VOL",
+                color = Color(0xFF8FA0B2),
+                fontSize = if (compact) 6.sp else 8.sp,
+                fontWeight = FontWeight.Bold
+            )
+            DjHorizontalSlider(
+                value = selected.volume,
+                valueRange = 0f..1f,
+                accent = if (selected.playing) SuccessAccent else DeckBAccent,
+                resetValue = SamplePadEngineMath.DEFAULT_PAD_VOLUME,
+                onValueChange = { onVolumeChange(selected.padIndex, it) },
+                modifier = Modifier.weight(1f).height(if (compact) 16.dp else 20.dp)
+            )
+            Text(
+                "${(selected.volume * 100f).roundToInt()}%",
+                color = Color(0xFFD5E1EC),
+                fontSize = if (compact) 7.sp else 8.sp,
+                fontWeight = FontWeight.Bold
+            )
+            MiniPillButton(
+                label = "LOAD",
+                active = false,
+                accent = DeckAAccent,
+                height = if (compact) 18.dp else 22.dp,
+                onClick = { onLoadPad(selected.padIndex) }
+            )
+            Box(
+                modifier = Modifier
+                    .height(if (compact) 18.dp else 22.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (selected.hasAssignedSample && selected.available) SuccessAccent.copy(alpha = 0.22f) else Color(0xFF212B37))
+                    .border(
+                        1.dp,
+                        if (selected.hasAssignedSample && selected.available) SuccessAccent else PanelBorder,
+                        RoundedCornerShape(5.dp)
+                    )
+                    .pointerInput(selected.padIndex, selected.triggerMode, selected.hasAssignedSample, selected.available) {
+                        detectTapGestures(
+                            onPress = {
+                                if (selected.hasAssignedSample && selected.available) {
+                                    onTriggerPad(selected.padIndex)
+                                    tryAwaitRelease()
+                                    if (selected.triggerMode == SampleTriggerMode.HOLD) {
+                                        onReleasePad(selected.padIndex)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (selected.triggerMode == SampleTriggerMode.HOLD) "HOLD" else "PLAY",
+                    color = if (selected.hasAssignedSample && selected.available) SuccessAccent else Color(0xFF5A6878),
+                    fontSize = 7.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
+                )
+            }
+            MiniPillButton(
+                label = "STOP",
+                active = selected.playing,
+                accent = DangerAccent,
+                height = if (compact) 18.dp else 22.dp,
+                onClick = { onStopPad(selected.padIndex) }
+            )
+            if (selected.hasAssignedSample) {
+                MiniPillButton(
+                    label = "×",
+                    active = false,
+                    accent = Color(0xFF9FB0C2),
+                    height = if (compact) 18.dp else 22.dp,
+                    onClick = { onClearPad(selected.padIndex) }
+                )
+            }
+        }
+
+        // 3 x 3 Independent Pad Grid (Pad 1 to Pad 9)
+        Column(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)
+        ) {
+            for (row in 0 until 3) {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)
+                ) {
+                    for (col in 0 until 3) {
+                        val pad = normalized[row * 3 + col]
+                        SamplePadTile(
+                            pad = pad,
+                            selected = pad.padIndex == selectedPadIndex,
+                            compact = compact,
+                            onSelect = { selectedPadIndex = pad.padIndex },
+                            onLoad = {
+                                selectedPadIndex = pad.padIndex
+                                onLoadPad(pad.padIndex)
+                            },
+                            onTrigger = {
+                                selectedPadIndex = pad.padIndex
+                                onTriggerPad(pad.padIndex)
+                            },
+                            onRelease = { onReleasePad(pad.padIndex) },
+                            onStop = {
+                                selectedPadIndex = pad.padIndex
+                                onStopPad(pad.padIndex)
+                            },
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SamplePadTile(
+    pad: SamplePadConfig,
+    selected: Boolean,
+    compact: Boolean,
+    onSelect: () -> Unit,
+    onLoad: () -> Unit,
+    onTrigger: () -> Unit,
+    onRelease: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestPad by rememberUpdatedState(pad)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestOnLoad by rememberUpdatedState(onLoad)
+    val latestOnTrigger by rememberUpdatedState(onTrigger)
+    val latestOnRelease by rememberUpdatedState(onRelease)
+
+    val visual = pad.visualState()
+    val bgColor = when (visual) {
+        SamplePadVisualState.PLAYING -> Color(0xFF153827)
+        SamplePadVisualState.READY -> Color(0xFF182834)
+        SamplePadVisualState.UNAVAILABLE -> Color(0xFF2E171C)
+        SamplePadVisualState.LOADING -> Color(0xFF2B2415)
+        SamplePadVisualState.EMPTY -> Color(0xFF121820)
+    }
+    val borderColor = when {
+        visual == SamplePadVisualState.PLAYING -> SuccessAccent
+        visual == SamplePadVisualState.UNAVAILABLE -> DangerAccent
+        selected -> DeckAAccent
+        visual == SamplePadVisualState.READY -> DeckBAccent.copy(alpha = 0.65f)
+        visual == SamplePadVisualState.LOADING -> DeckAAccent.copy(alpha = 0.7f)
+        else -> PanelBorder
+    }
+    val titleColor = when (visual) {
+        SamplePadVisualState.PLAYING -> SuccessAccent
+        SamplePadVisualState.UNAVAILABLE -> Color(0xFFFFB4B4)
+        SamplePadVisualState.READY -> Color.White
+        SamplePadVisualState.LOADING -> DeckAAccent
+        SamplePadVisualState.EMPTY -> Color(0xFF6B7B8C)
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bgColor)
+            .border(if (selected || visual == SamplePadVisualState.PLAYING) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(6.dp))
+            .pointerInput(pad.padIndex) {
+                detectTapGestures(
+                    onPress = {
+                        val current = latestPad
+                        latestOnSelect()
+                        if (!current.hasAssignedSample || !current.available) {
+                            val released = tryAwaitRelease()
+                            if (released) latestOnLoad()
+                        } else if (!current.loading) {
+                            latestOnTrigger()
+                            tryAwaitRelease()
+                            if (current.triggerMode == SampleTriggerMode.HOLD) {
+                                latestOnRelease()
+                            }
+                        }
+                    }
+                )
+            }
+            .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = if (compact) 2.dp else 4.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top Row: Pad index + status dot + mode badge + inline LD & STOP actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        if (visual == SamplePadVisualState.PLAYING) "▶P${pad.padIndex + 1}" else "P${pad.padIndex + 1}",
+                        color = when (visual) {
+                            SamplePadVisualState.PLAYING -> SuccessAccent
+                            SamplePadVisualState.UNAVAILABLE -> DangerAccent
+                            SamplePadVisualState.READY -> DeckBAccent
+                            else -> Color(0xFF7D8FA3)
+                        },
+                        fontSize = if (compact) 7.sp else 9.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                    if (pad.hasAssignedSample) {
+                        Text(
+                            pad.triggerMode.shortLabel,
+                            color = Color(0xFF9FB0C2),
+                            fontSize = if (compact) 6.sp else 7.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(DeckAAccent.copy(alpha = 0.16f))
+                            .border(1.dp, DeckAAccent.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
+                            .clickable(onClick = onLoad)
+                            .padding(horizontal = 3.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("LD", color = DeckAAccent, fontSize = if (compact) 6.sp else 7.sp, fontWeight = FontWeight.Black)
+                    }
+                    if (pad.playing || pad.hasAssignedSample) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(if (pad.playing) DangerAccent.copy(alpha = 0.3f) else Color(0xFF1F2732))
+                                .border(1.dp, if (pad.playing) DangerAccent else PanelBorder, RoundedCornerShape(3.dp))
+                                .clickable(enabled = pad.playing, onClick = onStop)
+                                .padding(horizontal = 3.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "■",
+                                color = if (pad.playing) DangerAccent else Color(0xFF536172),
+                                fontSize = if (compact) 6.sp else 7.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom Row: Sample Name + Volume % or Status
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    when (visual) {
+                        SamplePadVisualState.LOADING -> "Chargement…"
+                        SamplePadVisualState.UNAVAILABLE -> "INDISP. · ${pad.displayName()}"
+                        SamplePadVisualState.EMPTY -> "Appuyer · LOAD"
+                        else -> pad.displayName()
+                    },
+                    color = titleColor,
+                    fontSize = if (compact) 7.sp else 9.sp,
+                    fontWeight = if (visual == SamplePadVisualState.READY || visual == SamplePadVisualState.PLAYING) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (pad.hasAssignedSample && pad.available) {
+                    Text(
+                        "${(pad.volume * 100f).roundToInt()}%",
+                        color = Color(0xFF8FA0B2),
+                        fontSize = if (compact) 6.sp else 7.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
     }
 }
 

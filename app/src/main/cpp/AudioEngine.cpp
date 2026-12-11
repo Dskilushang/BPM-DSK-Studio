@@ -1,8 +1,10 @@
 #include "AudioEngine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
+#include <thread>
 #include <android/log.h>
 
 namespace {
@@ -19,6 +21,9 @@ constexpr double kShelfQ = 0.7071;
 constexpr double kMidQ = 0.8;
 constexpr double kEndOfTrackToleranceSeconds = 0.05;
 constexpr double kGainSmoothingTimeSeconds = 0.008;
+constexpr double kMaxSamplePadSeconds = 60.0;
+constexpr float kSoftClipThreshold = 0.85F;
+constexpr float kSoftClipHeadroom = 0.15F;
 
 float dbToLinear(float db) noexcept {
     return std::pow(10.0F, db / 20.0F);
@@ -37,6 +42,16 @@ AudioEngine::~AudioEngine() {
     readAheadThread.stopThread(2000);
 }
 
+float AudioEngine::softClipMasterSample(float x) noexcept {
+    const float absX = std::fabs(x);
+    if (absX <= kSoftClipThreshold) {
+        return x;
+    }
+    const float excess = (absX - kSoftClipThreshold) / kSoftClipHeadroom;
+    const float limited = kSoftClipThreshold + kSoftClipHeadroom * std::tanh(excess);
+    return x < 0.0F ? -limited : limited;
+}
+
 void AudioEngine::evaluateFadeCurve(int curveMode, float rawX, float& outGainA, float& outGainB) noexcept {
     const auto x = std::clamp(rawX, 0.0F, 1.0F);
     switch (curveMode) {
@@ -46,14 +61,12 @@ void AudioEngine::evaluateFadeCurve(int curveMode, float rawX, float& outGainA, 
             break;
         }
         case static_cast<int>(FadeCurve::Smooth): {
-            // Raised cosine (C-infinity smooth, zero slope at endpoints, sum == 1.0)
             const auto f = 0.5F * (1.0F - std::cos(juce::MathConstants<float>::pi * x));
             outGainA = 1.0F - f;
             outGainB = f;
             break;
         }
         case static_cast<int>(FadeCurve::SharpCut): {
-            // Normalized steep logistic DJ cut around midpoint (k = 20, C-infinity click-free, sum == 1.0)
             constexpr float k = 20.0F;
             const auto sigMin = 1.0F / (1.0F + std::exp(0.5F * k));
             const auto sigMax = 1.0F / (1.0F + std::exp(-0.5F * k));
@@ -64,7 +77,6 @@ void AudioEngine::evaluateFadeCurve(int curveMode, float rawX, float& outGainA, 
             break;
         }
         case static_cast<int>(FadeCurve::SCurve): {
-            // Quintic smootherstep: 6x^5 - 15x^4 + 10x^3 (C^2 smooth, pronounced S-curve dwell, sum == 1.0)
             const auto f = x * x * x * (x * (6.0F * x - 15.0F) + 10.0F);
             outGainA = 1.0F - f;
             outGainB = f;
@@ -72,7 +84,6 @@ void AudioEngine::evaluateFadeCurve(int curveMode, float rawX, float& outGainA, 
         }
         case static_cast<int>(FadeCurve::ConstantPower):
         default: {
-            // Constant power: gainA^2 + gainB^2 == 1.0 (-3 dB at center)
             outGainA = std::cos(x * juce::MathConstants<float>::halfPi);
             outGainB = std::sin(x * juce::MathConstants<float>::halfPi);
             break;
@@ -102,6 +113,10 @@ AudioEngine::DeckChannel& AudioEngine::deckFor(int deckIndex) noexcept {
 
 const AudioEngine::DeckChannel& AudioEngine::deckFor(int deckIndex) const noexcept {
     return deckIndex == 0 ? deckA : deckB;
+}
+
+bool AudioEngine::isValidPadIndex(int padIndex) noexcept {
+    return padIndex >= 0 && padIndex < kNumSamplePads;
 }
 
 void AudioEngine::ensureAudioOutput() {
@@ -169,6 +184,205 @@ std::string AudioEngine::loadDeck(int deckIndex, const std::string& filePath) {
     deck.loaded.store(true, std::memory_order_release);
 
     return {};
+}
+
+std::string AudioEngine::loadSamplePadFromBytes(int padIndex, const void* data, std::size_t sizeBytes) {
+    if (!isValidPadIndex(padIndex)) {
+        return "Index de Pad invalide (1-9).";
+    }
+    if (data == nullptr || sizeBytes == 0) {
+        return "Données audio vides pour ce Pad.";
+    }
+
+    std::lock_guard<std::mutex> lock(lifecycleMutex);
+    if (!juceInitialised.load(std::memory_order_acquire)) {
+        formatManager.registerBasicFormats();
+        if (!readAheadThread.isThreadRunning()) {
+            readAheadThread.startThread();
+        }
+        juceInitialised.store(true, std::memory_order_release);
+    }
+
+    auto stream = std::make_unique<juce::MemoryInputStream>(data, sizeBytes, true);
+    auto reader = std::unique_ptr<juce::AudioFormatReader>(
+        formatManager.createReaderFor(std::move(stream))
+    );
+    if (!reader) {
+        return "Format audio non pris en charge ou fichier illisible.";
+    }
+
+    const double sourceRate = reader->sampleRate > 0.0 ? reader->sampleRate : 44100.0;
+    const auto maxFrames = static_cast<juce::int64>(std::llround(sourceRate * kMaxSamplePadSeconds));
+    const auto framesToRead = static_cast<int>(std::min<juce::int64>(reader->lengthInSamples, maxFrames));
+    if (framesToRead <= 0) {
+        return "Échantillon audio vide (0 échantillon).";
+    }
+
+    auto& pad = samplePads[static_cast<std::size_t>(padIndex)];
+    const int currentSlot = pad.activeSlot.load(std::memory_order_acquire);
+    const int nextSlot = (currentSlot == 0) ? 1 : 0;
+
+    // Wait briefly if audio thread happens to still be reading nextSlot (never blocks audio thread)
+    for (int attempt = 0; attempt < 50 && pad.audioReadingSlot.load(std::memory_order_acquire) == nextSlot; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    auto& targetSlot = pad.slots[nextSlot];
+    targetSlot.buffer.setSize(2, framesToRead, false, true, false);
+    if (!reader->read(&targetSlot.buffer, 0, framesToRead, 0, true, true)) {
+        targetSlot.buffer.setSize(0, 0);
+        targetSlot.numSamples = 0;
+        return "Échec du décodage audio de l'échantillon.";
+    }
+    if (reader->numChannels == 1) {
+        targetSlot.buffer.copyFrom(1, 0, targetSlot.buffer, 0, 0, framesToRead);
+    }
+    targetSlot.numSamples = framesToRead;
+    targetSlot.sampleRate = sourceRate;
+
+    // Stop current playback smoothly and publish new slot lock-free
+    pad.pendingCommand.store(2, std::memory_order_release);
+    pad.commandSeq.fetch_add(1, std::memory_order_release);
+    pad.durationSeconds.store(static_cast<double>(framesToRead) / sourceRate, std::memory_order_release);
+    pad.activeSlot.store(nextSlot, std::memory_order_release);
+    pad.playingState.store(false, std::memory_order_release);
+
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        "BPMDSK-Audio",
+        "Sample Pad %d loaded: %d frames @ %.0f Hz (%.2fs).",
+        padIndex + 1,
+        framesToRead,
+        sourceRate,
+        static_cast<double>(framesToRead) / sourceRate
+    );
+    return {};
+}
+
+void AudioEngine::unloadSamplePad(int padIndex) {
+    if (!isValidPadIndex(padIndex)) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(lifecycleMutex);
+    auto& pad = samplePads[static_cast<std::size_t>(padIndex)];
+    pad.pendingCommand.store(2, std::memory_order_release);
+    pad.commandSeq.fetch_add(1, std::memory_order_release);
+    pad.activeSlot.store(-1, std::memory_order_release);
+    pad.playingState.store(false, std::memory_order_release);
+    pad.durationSeconds.store(0.0, std::memory_order_release);
+
+    for (int attempt = 0; attempt < 50 && pad.audioReadingSlot.load(std::memory_order_acquire) >= 0; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    for (auto& slot : pad.slots) {
+        slot.buffer.setSize(0, 0);
+        slot.numSamples = 0;
+    }
+}
+
+std::string AudioEngine::triggerSamplePad(int padIndex) {
+    if (!isValidPadIndex(padIndex)) {
+        return "Index de Pad invalide.";
+    }
+    auto& pad = samplePads[static_cast<std::size_t>(padIndex)];
+    if (pad.activeSlot.load(std::memory_order_acquire) < 0) {
+        return "Chargez un échantillon dans ce Pad avant la lecture.";
+    }
+
+    if (!audioRunning.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(lifecycleMutex);
+        try {
+            ensureAudioOutput();
+        } catch (const std::exception& error) {
+            return error.what();
+        }
+    }
+
+    pad.pendingCommand.store(1, std::memory_order_release);
+    pad.commandSeq.fetch_add(1, std::memory_order_release);
+    return {};
+}
+
+void AudioEngine::releaseSamplePad(int padIndex) noexcept {
+    if (!isValidPadIndex(padIndex)) {
+        return;
+    }
+    auto& pad = samplePads[static_cast<std::size_t>(padIndex)];
+    if (pad.triggerMode.load(std::memory_order_relaxed) == static_cast<int>(SampleTriggerMode::Hold)) {
+        pad.pendingCommand.store(2, std::memory_order_release);
+        pad.commandSeq.fetch_add(1, std::memory_order_release);
+    }
+}
+
+void AudioEngine::stopSamplePad(int padIndex) noexcept {
+    if (!isValidPadIndex(padIndex)) {
+        return;
+    }
+    auto& pad = samplePads[static_cast<std::size_t>(padIndex)];
+    pad.pendingCommand.store(2, std::memory_order_release);
+    pad.commandSeq.fetch_add(1, std::memory_order_release);
+}
+
+void AudioEngine::stopAllSamplePads() noexcept {
+    for (auto& pad : samplePads) {
+        pad.pendingCommand.store(2, std::memory_order_release);
+        pad.commandSeq.fetch_add(1, std::memory_order_release);
+    }
+}
+
+void AudioEngine::setSamplePadVolume(int padIndex, float volume) noexcept {
+    if (!isValidPadIndex(padIndex)) {
+        return;
+    }
+    samplePads[static_cast<std::size_t>(padIndex)].volume.store(
+        std::clamp(volume, 0.0F, 1.0F),
+        std::memory_order_relaxed
+    );
+}
+
+void AudioEngine::setSamplePadMode(int padIndex, int mode) noexcept {
+    if (!isValidPadIndex(padIndex)) {
+        return;
+    }
+    samplePads[static_cast<std::size_t>(padIndex)].triggerMode.store(
+        std::clamp(mode, 0, 2),
+        std::memory_order_relaxed
+    );
+}
+
+bool AudioEngine::isSamplePadLoaded(int padIndex) const noexcept {
+    if (!isValidPadIndex(padIndex)) {
+        return false;
+    }
+    return samplePads[static_cast<std::size_t>(padIndex)].activeSlot.load(std::memory_order_acquire) >= 0;
+}
+
+bool AudioEngine::isSamplePadPlaying(int padIndex) const noexcept {
+    if (!isValidPadIndex(padIndex)) {
+        return false;
+    }
+    return samplePads[static_cast<std::size_t>(padIndex)].playingState.load(std::memory_order_relaxed);
+}
+
+int AudioEngine::getSamplePadsPlayingMask() const noexcept {
+    int mask = 0;
+    for (int i = 0; i < kNumSamplePads; ++i) {
+        if (samplePads[static_cast<std::size_t>(i)].playingState.load(std::memory_order_relaxed)) {
+            mask |= (1 << i);
+        }
+    }
+    return mask;
+}
+
+double AudioEngine::getSamplePadDurationSeconds(int padIndex) const noexcept {
+    if (!isValidPadIndex(padIndex)) {
+        return 0.0;
+    }
+    return samplePads[static_cast<std::size_t>(padIndex)].durationSeconds.load(std::memory_order_relaxed);
+}
+
+bool AudioEngine::isAnySamplePadPlaying() const noexcept {
+    return getSamplePadsPlayingMask() != 0;
 }
 
 bool AudioEngine::isAtEndOfTrack(const juce::AudioTransportSource& transport) noexcept {
@@ -448,6 +662,7 @@ void AudioEngine::shutdown() {
 
     autoFadeActive.store(false, std::memory_order_release);
     autoFadeProgress.store(0.0F, std::memory_order_relaxed);
+    stopAllSamplePads();
     deckA.transport.stop();
     deckB.transport.stop();
     deckA.level.store(0.0F, std::memory_order_relaxed);
@@ -468,6 +683,22 @@ void AudioEngine::shutdown() {
     deckB.loaded.store(false, std::memory_order_release);
     deckA.cuePositionSeconds.store(0.0, std::memory_order_release);
     deckB.cuePositionSeconds.store(0.0, std::memory_order_release);
+
+    for (auto& pad : samplePads) {
+        pad.activeSlot.store(-1, std::memory_order_release);
+        pad.audioReadingSlot.store(-1, std::memory_order_release);
+        pad.playingState.store(false, std::memory_order_release);
+        pad.durationSeconds.store(0.0, std::memory_order_release);
+        pad.playing = false;
+        pad.fadingOut = false;
+        pad.readPosition = 0.0;
+        pad.envelopeGain = 0.0F;
+        pad.playingSlot = -1;
+        for (auto& slot : pad.slots) {
+            slot.buffer.setSize(0, 0);
+            slot.numSamples = 0;
+        }
+    }
 
     audioRunning.store(false, std::memory_order_release);
     __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "Audio engine shutdown complete.");
@@ -541,6 +772,120 @@ void AudioEngine::processDeckChunk(
     peakOut = peak;
 }
 
+void AudioEngine::mixSamplePadsIntoChunk(int numSamples, double outputSampleRate, float smoothAlpha) noexcept {
+    sampleMixBuffer.clear(0, numSamples);
+    auto* mixL = sampleMixBuffer.getWritePointer(0);
+    auto* mixR = sampleMixBuffer.getWritePointer(1);
+
+    const float attackStep = 1.0F / std::max(1.0F, static_cast<float>(0.002 * outputSampleRate));
+    const float releaseStep = 1.0F / std::max(1.0F, static_cast<float>(0.004 * outputSampleRate));
+
+    for (auto& pad : samplePads) {
+        const int active = pad.activeSlot.load(std::memory_order_acquire);
+        const auto seq = pad.commandSeq.load(std::memory_order_acquire);
+        if (seq != pad.appliedCommandSeq) {
+            const int cmd = pad.pendingCommand.load(std::memory_order_acquire);
+            pad.appliedCommandSeq = seq;
+            if (cmd == 1 && active >= 0) {
+                pad.playing = true;
+                pad.fadingOut = false;
+                pad.readPosition = 0.0;
+                pad.envelopeGain = 0.0F;
+                pad.playingSlot = active;
+            } else if (cmd == 2) {
+                if (pad.playing) {
+                    pad.fadingOut = true;
+                }
+            }
+        }
+
+        if (!pad.playing || active < 0 || pad.playingSlot != active) {
+            pad.playing = false;
+            pad.fadingOut = false;
+            pad.playingState.store(false, std::memory_order_relaxed);
+            continue;
+        }
+
+        // Lock-free slot guard: publish slot before reading and re-verify activeSlot
+        pad.audioReadingSlot.store(active, std::memory_order_release);
+        if (pad.activeSlot.load(std::memory_order_acquire) != active) {
+            pad.audioReadingSlot.store(-1, std::memory_order_release);
+            pad.playing = false;
+            pad.fadingOut = false;
+            pad.playingState.store(false, std::memory_order_relaxed);
+            continue;
+        }
+
+        const auto& slot = pad.slots[active];
+        const int length = slot.numSamples;
+        if (length <= 0 || slot.buffer.getNumChannels() < 2) {
+            pad.audioReadingSlot.store(-1, std::memory_order_release);
+            pad.playing = false;
+            pad.fadingOut = false;
+            pad.playingState.store(false, std::memory_order_relaxed);
+            continue;
+        }
+
+        const auto* srcL = slot.buffer.getReadPointer(0);
+        const auto* srcR = slot.buffer.getReadPointer(1);
+        const double step = slot.sampleRate / std::max(8000.0, outputSampleRate);
+        const float targetVol = pad.volume.load(std::memory_order_relaxed);
+        const bool isLoop = pad.triggerMode.load(std::memory_order_relaxed) ==
+            static_cast<int>(SampleTriggerMode::Loop);
+
+        float vol = pad.smoothedVolume;
+        float env = pad.envelopeGain;
+        double pos = pad.readPosition;
+
+        for (int i = 0; i < numSamples; ++i) {
+            if (!pad.playing) {
+                break;
+            }
+
+            if (pos >= static_cast<double>(length)) {
+                if (isLoop && !pad.fadingOut) {
+                    pos = std::fmod(pos, static_cast<double>(length));
+                } else {
+                    pad.playing = false;
+                    pad.fadingOut = false;
+                    break;
+                }
+            }
+
+            const int idx0 = static_cast<int>(pos);
+            const float frac = static_cast<float>(pos - static_cast<double>(idx0));
+            const int idx1 = (idx0 + 1 < length) ? (idx0 + 1) : (isLoop ? 0 : idx0);
+
+            const float sampleL = srcL[idx0] + frac * (srcL[idx1] - srcL[idx0]);
+            const float sampleR = srcR[idx0] + frac * (srcR[idx1] - srcR[idx0]);
+
+            if (pad.fadingOut) {
+                env -= releaseStep;
+                if (env <= 0.0F) {
+                    env = 0.0F;
+                    pad.playing = false;
+                    pad.fadingOut = false;
+                    break;
+                }
+            } else if (env < 1.0F) {
+                env = std::min(1.0F, env + attackStep);
+            }
+
+            vol += smoothAlpha * (targetVol - vol);
+            const float gain = vol * env;
+            mixL[i] += sampleL * gain;
+            mixR[i] += sampleR * gain;
+            pos += step;
+        }
+
+        pad.smoothedVolume = vol;
+        pad.envelopeGain = env;
+        pad.readPosition = pos;
+        pad.audioReadingSlot.store(-1, std::memory_order_release);
+        pad.playingState.store(pad.playing && !pad.fadingOut, std::memory_order_relaxed);
+    }
+}
+
 void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) {
     const auto actualSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     const auto capacity = std::max(samplesPerBlockExpected, 1024);
@@ -560,9 +905,14 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) 
         dbToLinear(deckA.gainDb.load(std::memory_order_relaxed));
     deckB.smoothedChannelGain = deckB.volume.load(std::memory_order_relaxed) *
         dbToLinear(deckB.gainDb.load(std::memory_order_relaxed));
+    for (auto& pad : samplePads) {
+        pad.smoothedVolume = pad.volume.load(std::memory_order_relaxed);
+    }
 
     deckA.buffer.setSize(2, capacity, false, false, true);
     deckB.buffer.setSize(2, capacity, false, false, true);
+    sampleMixBuffer.setSize(2, capacity, false, false, true);
+
     for (int ch = 0; ch < 2; ++ch) {
         deckA.lowFilter[ch].reset();
         deckA.midFilter[ch].reset();
@@ -583,6 +933,7 @@ void AudioEngine::releaseResources() {
     deckB.transport.releaseResources();
     deckA.buffer.setSize(0, 0);
     deckB.buffer.setSize(0, 0);
+    sampleMixBuffer.setSize(0, 0);
 }
 
 void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
@@ -593,7 +944,11 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
     auto* output = info.buffer;
     output->clear(info.startSample, info.numSamples);
 
-    const auto bufferCapacity = std::min(deckA.buffer.getNumSamples(), deckB.buffer.getNumSamples());
+    const auto bufferCapacity = std::min({
+        deckA.buffer.getNumSamples(),
+        deckB.buffer.getNumSamples(),
+        sampleMixBuffer.getNumSamples()
+    });
     if (bufferCapacity <= 0) {
         return;
     }
@@ -619,12 +974,17 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
         deckABlockPeak = std::max(deckABlockPeak, chunkPeakA);
         deckBBlockPeak = std::max(deckBBlockPeak, chunkPeakB);
 
+        // Mix all 9 independent Sample Pads into sampleMixBuffer (zero locks, zero allocations)
+        mixSamplePadsIntoChunk(chunkSize, safeRate, alpha);
+
         const auto fading = autoFadeActive.load(std::memory_order_acquire);
         const auto curve = crossfaderCurve.load(std::memory_order_relaxed);
         const auto* aL = deckA.buffer.getReadPointer(0);
         const auto* aR = deckA.buffer.getReadPointer(1);
         const auto* bL = deckB.buffer.getReadPointer(0);
         const auto* bR = deckB.buffer.getReadPointer(1);
+        const auto* sL = sampleMixBuffer.getReadPointer(0);
+        const auto* sR = sampleMixBuffer.getReadPointer(1);
         auto* outL = outputChannels > 0 ? output->getWritePointer(0, info.startSample + processed) : nullptr;
         auto* outR = outputChannels > 1 ? output->getWritePointer(1, info.startSample + processed) : nullptr;
 
@@ -663,20 +1023,14 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
                 smoothedMasterGain += alpha * (targetMasterGain - smoothedMasterGain);
 
                 if (outL != nullptr) {
-                    const auto mixedL = std::clamp(
-                        (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB) * smoothedMasterGain,
-                        -1.0F,
-                        1.0F
-                    );
+                    const auto sumL = (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB + sL[sample]) * smoothedMasterGain;
+                    const auto mixedL = softClipMasterSample(sumL);
                     outL[sample] = mixedL;
                     masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedL));
                 }
                 if (outR != nullptr) {
-                    const auto mixedR = std::clamp(
-                        (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB) * smoothedMasterGain,
-                        -1.0F,
-                        1.0F
-                    );
+                    const auto sumR = (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB + sR[sample]) * smoothedMasterGain;
+                    const auto mixedR = softClipMasterSample(sumR);
                     outR[sample] = mixedR;
                     masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedR));
                 }
@@ -699,20 +1053,14 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
                 smoothedMasterGain += alpha * (targetMasterGain - smoothedMasterGain);
 
                 if (outL != nullptr) {
-                    const auto mixedL = std::clamp(
-                        (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB) * smoothedMasterGain,
-                        -1.0F,
-                        1.0F
-                    );
+                    const auto sumL = (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB + sL[sample]) * smoothedMasterGain;
+                    const auto mixedL = softClipMasterSample(sumL);
                     outL[sample] = mixedL;
                     masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedL));
                 }
                 if (outR != nullptr) {
-                    const auto mixedR = std::clamp(
-                        (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB) * smoothedMasterGain,
-                        -1.0F,
-                        1.0F
-                    );
+                    const auto sumR = (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB + sR[sample]) * smoothedMasterGain;
+                    const auto mixedR = softClipMasterSample(sumR);
                     outR[sample] = mixedR;
                     masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedR));
                 }
