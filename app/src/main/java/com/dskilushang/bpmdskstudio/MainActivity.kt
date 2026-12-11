@@ -644,7 +644,7 @@ private fun DeckStudioScreen(
                 val durA = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
                 val cueA = AudioBridge.nativeGetDeckCueSeconds(0).toFloat().coerceAtLeast(0f)
                 telemetry.setPositionForDeck(0, posA)
-                if (deckA.playing != aPlaying || deckA.durationSeconds != durA || deckA.cueSeconds != cueA) {
+                if (TelemetryPolicy.shouldUpdateDeckStructural(deckA, aPlaying, durA, cueA)) {
                     deckA = deckA.copy(playing = aPlaying, durationSeconds = durA, cueSeconds = cueA)
                 }
             }
@@ -653,7 +653,7 @@ private fun DeckStudioScreen(
                 val durB = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
                 val cueB = AudioBridge.nativeGetDeckCueSeconds(1).toFloat().coerceAtLeast(0f)
                 telemetry.setPositionForDeck(1, posB)
-                if (deckB.playing != bPlaying || deckB.durationSeconds != durB || deckB.cueSeconds != cueB) {
+                if (TelemetryPolicy.shouldUpdateDeckStructural(deckB, bPlaying, durB, cueB)) {
                     deckB = deckB.copy(playing = bPlaying, durationSeconds = durB, cueSeconds = cueB)
                 }
             }
@@ -672,7 +672,7 @@ private fun DeckStudioScreen(
                 levelB = AudioBridge.nativeGetDeckLevel(1),
                 master = AudioBridge.nativeGetMasterLevel()
             )
-            if (mixerState.autoFadeActive != fading || (wasFading && !fading && mixerState.crossfader != liveCrossfader)) {
+            if (TelemetryPolicy.shouldUpdateMixerStructural(mixerState, fading, wasFading, liveCrossfader)) {
                 mixerState = mixerState.copy(
                     crossfader = if (wasFading && !fading) liveCrossfader else mixerState.crossfader,
                     autoFadeActive = fading

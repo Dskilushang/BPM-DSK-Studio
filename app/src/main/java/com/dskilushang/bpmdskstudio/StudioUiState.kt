@@ -144,13 +144,42 @@ internal class StudioTelemetryState {
         gainA: Float,
         gainB: Float
     ) {
-        val safeX = crossfader.coerceIn(0f, 1f)
-        val safeP = progress.coerceIn(0f, 1f)
-        val safeA = gainA.coerceIn(0f, 1f)
-        val safeB = gainB.coerceIn(0f, 1f)
+        val safeX = TelemetryPolicy.clampUnit(crossfader)
+        val safeP = TelemetryPolicy.clampUnit(progress)
+        val safeA = TelemetryPolicy.clampUnit(gainA)
+        val safeB = TelemetryPolicy.clampUnit(gainB)
         if (crossfaderLive != safeX) crossfaderLive = safeX
         if (autoFadeProgress != safeP) autoFadeProgress = safeP
         if (appliedFadeGainA != safeA) appliedFadeGainA = safeA
         if (appliedFadeGainB != safeB) appliedFadeGainB = safeB
     }
+}
+
+/**
+ * Pure-Kotlin structural-change filter used by the 65 ms engine polling loop so
+ * high-frequency telemetry (positions, VU levels, fade progress) never triggers
+ * unnecessary structural Compose state updates.
+ */
+internal object TelemetryPolicy {
+    fun clampUnit(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+
+    fun shouldUpdateDeckStructural(
+        current: DeckUiState,
+        playing: Boolean,
+        durationSeconds: Float,
+        cueSeconds: Float
+    ): Boolean =
+        current.playing != playing ||
+            current.durationSeconds != durationSeconds ||
+            current.cueSeconds != cueSeconds
+
+    fun shouldUpdateMixerStructural(
+        current: MixerConsoleState,
+        fading: Boolean,
+        wasFading: Boolean,
+        liveCrossfader: Float
+    ): Boolean =
+        current.autoFadeActive != fading ||
+            (wasFading && !fading && current.crossfader != liveCrossfader)
 }

@@ -128,29 +128,31 @@ class Lot1FoundationTest {
     }
 
     @Test
-    fun studioTelemetryState_isIsolatedFromStructuralDeckState() {
-        val deckBefore = DeckUiState(
+    fun telemetryPolicy_isolatesHighFrequencyPollingFromStructuralStateUpdates() {
+        val deck = DeckUiState(
             metadata = DeckTrackMetadata(title = "Track A", artist = "Artist A", bpm = 126.0, format = "MP3"),
             loaded = true,
             playing = true,
             durationSeconds = 180f,
             cueSeconds = 15f
         )
-        val telemetry = StudioTelemetryState()
-        telemetry.setPositionForDeck(0, 42.5f)
-        telemetry.updateLevels(levelA = 0.72f, levelB = 0.31f, master = 0.80f)
-        telemetry.updateFadeTelemetry(crossfader = 0.65f, progress = 0.30f, gainA = 0.52f, gainB = 0.85f)
-        telemetry.samplePadsPlayingMask = 0b000010101
 
-        assertEquals(42.5f, telemetry.positionForDeck(0), 1e-5f)
-        assertEquals(0.72f, telemetry.deckALevel, 1e-5f)
-        assertEquals(0.80f, telemetry.masterLevel, 1e-5f)
-        assertEquals(0.65f, telemetry.crossfaderLive, 1e-5f)
-        assertEquals(0b000010101, telemetry.samplePadsPlayingMask)
+        // Steady playback tick (only position changes in StudioTelemetryState) -> NO structural deck update
+        assertFalse(TelemetryPolicy.shouldUpdateDeckStructural(deck, playing = true, durationSeconds = 180f, cueSeconds = 15f))
+        // Discrete state change (track ends or cue moves) -> structural deck update required
+        assertTrue(TelemetryPolicy.shouldUpdateDeckStructural(deck, playing = false, durationSeconds = 180f, cueSeconds = 15f))
+        assertTrue(TelemetryPolicy.shouldUpdateDeckStructural(deck, playing = true, durationSeconds = 180f, cueSeconds = 30f))
+        assertEquals("Track A", deck.fileName)
 
-        // Structural state remains equal and untouched by 65 ms telemetry updates
-        val deckAfter = deckBefore.copy()
-        assertEquals(deckBefore, deckAfter)
-        assertEquals("Track A", deckAfter.fileName)
+        // Mixer structural filter during active Auto Fade
+        val mixerFading = MixerConsoleState(crossfader = 0f, autoFadeActive = true)
+        assertFalse(TelemetryPolicy.shouldUpdateMixerStructural(mixerFading, fading = true, wasFading = true, liveCrossfader = 0.42f))
+        // Once Auto Fade completes, structural state syncs final crossfader position
+        assertTrue(TelemetryPolicy.shouldUpdateMixerStructural(mixerFading, fading = false, wasFading = true, liveCrossfader = 1.0f))
+
+        // Unit clamping safety against NaN/Inf
+        assertEquals(0f, TelemetryPolicy.clampUnit(Float.NaN), 1e-6f)
+        assertEquals(0f, TelemetryPolicy.clampUnit(-0.5f), 1e-6f)
+        assertEquals(1f, TelemetryPolicy.clampUnit(2.5f), 1e-6f)
     }
 }
