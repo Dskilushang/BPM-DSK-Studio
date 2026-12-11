@@ -62,6 +62,20 @@ data class ConsoleResponsiveMetrics(
      */
     fun totalUpperHorizontalDp(): Float =
         outerHorizontalPaddingDp * 2f + sectionGapDp * 2f + mixerWidthDp + estimatedDeckWidthDp * 2f
+
+    /**
+     * Available vertical height in dp for the upper console (Deck A | Mixer | Deck B),
+     * accounting for whether the lower modular workspace is open or collapsed to its dock bar.
+     */
+    fun upperConsoleHeightDp(workspaceOpen: Boolean): Float {
+        val inner = (viewportHeightDp - outerVerticalPaddingDp * 2f - topBarHeightDp - sectionGapDp * 2f)
+            .coerceAtLeast(120f)
+        return if (workspaceOpen) {
+            inner * upperConsoleWeightOpen
+        } else {
+            (inner - collapsedDockHeightDp).coerceAtLeast(120f)
+        }
+    }
 }
 
 /**
@@ -278,6 +292,27 @@ object SliderTouchMath {
             abs(clamped - 0.5f) <= centerDeadband -> 0
             clamped < 0.5f -> -1
             else -> 1
+        }
+    }
+}
+
+/**
+ * Pure-Kotlin VU meter peak-hold decay calculation.
+ * Guarantees that when the audio level drops to silence (<= SILENCE_THRESHOLD),
+ * the peak indicator resets cleanly to 0 instead of remaining frozen at its last value.
+ */
+object VuPeakDecayMath {
+    const val SILENCE_THRESHOLD = 0.008f
+    const val DECAY_STEP = 0.045f
+
+    fun nextPeak(currentPeak: Float, incomingLevel: Float): Float {
+        val safePeak = if (currentPeak.isFinite()) currentPeak.coerceIn(0f, 1f) else 0f
+        val safeLevel = if (incomingLevel.isFinite()) incomingLevel.coerceIn(0f, 1f) else 0f
+        if (safeLevel <= SILENCE_THRESHOLD) return 0f
+        return if (safeLevel >= safePeak) {
+            safeLevel
+        } else {
+            (safePeak - DECAY_STEP).coerceAtLeast(safeLevel)
         }
     }
 }
