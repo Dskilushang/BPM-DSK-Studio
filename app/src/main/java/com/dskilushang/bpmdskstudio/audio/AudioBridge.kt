@@ -50,8 +50,14 @@ object AudioBridge {
 
     external fun nativeSetCrossfader(value: Float)
     external fun nativeGetCrossfader(): Float
+    external fun nativeSetCrossfaderCurve(curveMode: Int)
+    external fun nativeGetCrossfaderCurve(): Int
+    external fun nativeStartAutoFade(direction: Int, durationSeconds: Float, curveMode: Int)
+    external fun nativeCancelAutoFade()
     external fun nativeTriggerAutoFade(targetValue: Float, durationSeconds: Float)
     external fun nativeIsAutoFadeActive(): Boolean
+    external fun nativeGetAutoFadeProgress(): Float
+    external fun nativeGetDeckFadeGain(deckIndex: Int): Float
 
     external fun nativeSetDeckVolume(deckIndex: Int, volume: Float)
     external fun nativeSetDeckGainDb(deckIndex: Int, gainDb: Float)

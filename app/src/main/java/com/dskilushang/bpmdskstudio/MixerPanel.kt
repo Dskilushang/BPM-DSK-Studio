@@ -17,12 +17,15 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 internal val DeckAAccent = Color(0xFFFFC247)
 internal val DeckBAccent = Color(0xFF42D6C5)
@@ -31,6 +34,7 @@ internal val PanelSurface = Color(0xFF161C24)
 internal val PanelElevated = Color(0xFF1E2631)
 internal val PanelBorder = Color(0xFF2D3846)
 internal val DangerAccent = Color(0xFFFF6B6B)
+internal val SuccessAccent = Color(0xFF2ECC71)
 
 internal data class DeckEqState(
     val gainDb: Float = 0f,
@@ -44,13 +48,21 @@ internal data class MixerConsoleState(
     val deckBVolume: Float = 0.85f,
     val masterVolume: Float = 0.85f,
     val crossfader: Float = 0.5f,
+    val fadeCurve: AutoFadeCurve = AutoFadeCurve.CONSTANT_POWER,
+    val fadeDirection: AutoFadeDirection = AutoFadeDirection.A_TO_B,
+    val fadeDurationSeconds: Float = DjConsoleMath.DEFAULT_AUTO_FADE_SECONDS,
     val autoFadeActive: Boolean = false,
+    val autoFadeProgress: Float = 0f,
+    val appliedFadeGainA: Float = 0.7071f,
+    val appliedFadeGainB: Float = 0.7071f,
     val deckALevel: Float = 0f,
     val deckBLevel: Float = 0f,
     val masterLevel: Float = 0f,
     val deckAEq: DeckEqState = DeckEqState(),
     val deckBEq: DeckEqState = DeckEqState()
 )
+
+private enum class MixerViewTab { FADERS, EQ, AUTO }
 
 @Composable
 internal fun MixerPanel(
@@ -60,13 +72,17 @@ internal fun MixerPanel(
     onDeckBVolumeChange: (Float) -> Unit,
     onMasterVolumeChange: (Float) -> Unit,
     onCrossfaderChange: (Float) -> Unit,
-    onAutoFadeTo: (Float) -> Unit,
+    onFadeCurveChange: (AutoFadeCurve) -> Unit,
+    onFadeDirectionChange: (AutoFadeDirection) -> Unit,
+    onFadeDurationChange: (Float) -> Unit,
+    onStartAutoFade: () -> Unit,
+    onCancelAutoFade: () -> Unit,
     onDeckGainChange: (Int, Float) -> Unit,
     onDeckEqChange: (Int, Int, Float) -> Unit,
     onResetEq: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showEqInCompact by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableStateOf(MixerViewTab.FADERS) }
 
     Column(
         modifier = modifier
@@ -77,7 +93,7 @@ internal fun MixerPanel(
             .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = if (compact) 5.dp else 8.dp),
         verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
     ) {
-        // Mixer Header
+        // Mixer Header + Mode Tabs
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -88,104 +104,114 @@ internal fun MixerPanel(
                 color = Color.White,
                 fontSize = if (compact) 9.sp else 11.sp,
                 fontWeight = FontWeight.Black,
-                letterSpacing = 0.8.sp
+                letterSpacing = 0.6.sp
             )
-            if (compact) {
-                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (compact) {
+                    MiniPillButton("FAD", activeTab == MixerViewTab.FADERS, DeckAAccent, onClick = { activeTab = MixerViewTab.FADERS })
+                    MiniPillButton("EQ", activeTab == MixerViewTab.EQ, DeckBAccent, onClick = { activeTab = MixerViewTab.EQ })
                     MiniPillButton(
-                        label = "FADERS",
-                        active = !showEqInCompact,
-                        accent = DeckAAccent,
-                        onClick = { showEqInCompact = false }
+                        if (state.autoFadeActive) "AUTO●" else "AUTO",
+                        activeTab == MixerViewTab.AUTO || state.autoFadeActive,
+                        if (state.autoFadeActive) SuccessAccent else DeckAAccent,
+                        onClick = { activeTab = MixerViewTab.AUTO }
                     )
+                    if (activeTab == MixerViewTab.EQ) {
+                        MiniPillButton("0dB", false, Color(0xFFB0BEC5), onClick = onResetEq)
+                    }
+                } else {
+                    MiniPillButton("MIX+EQ", activeTab != MixerViewTab.AUTO, DeckAAccent, onClick = { activeTab = MixerViewTab.FADERS })
                     MiniPillButton(
-                        label = "EQ·GAIN",
-                        active = showEqInCompact,
-                        accent = DeckBAccent,
-                        onClick = { showEqInCompact = true }
+                        if (state.autoFadeActive) "AUTO FADE ●" else "AUTO FADE",
+                        activeTab == MixerViewTab.AUTO || state.autoFadeActive,
+                        if (state.autoFadeActive) SuccessAccent else DeckBAccent,
+                        onClick = { activeTab = MixerViewTab.AUTO }
                     )
-                    if (showEqInCompact) {
-                        MiniPillButton(
-                            label = "0dB",
-                            active = false,
-                            accent = Color(0xFFB0BEC5),
-                            onClick = onResetEq
-                        )
+                    if (activeTab != MixerViewTab.AUTO) {
+                        MiniPillButton("0dB", false, Color(0xFFB0BEC5), onClick = onResetEq)
                     }
                 }
-            } else {
-                MiniPillButton(
-                    label = "RESET EQ",
-                    active = false,
-                    accent = Color(0xFFB0BEC5),
-                    onClick = onResetEq
-                )
             }
         }
 
-        // Main center area: Faders + VU Meters (and EQ on tablet or via tab on compact phones)
-        if (compact && showEqInCompact) {
-            MixerEqMatrix(
-                deckAEq = state.deckAEq,
-                deckBEq = state.deckBEq,
-                compact = true,
-                onDeckGainChange = onDeckGainChange,
-                onDeckEqChange = onDeckEqChange,
-                modifier = Modifier.weight(1f).fillMaxWidth()
-            )
-        } else {
-            if (!compact) {
+        // Main center area
+        when {
+            activeTab == MixerViewTab.AUTO -> {
+                AutoFadeControlPanel(
+                    state = state,
+                    compact = compact,
+                    onFadeCurveChange = onFadeCurveChange,
+                    onFadeDirectionChange = onFadeDirectionChange,
+                    onFadeDurationChange = onFadeDurationChange,
+                    onStartAutoFade = onStartAutoFade,
+                    onCancelAutoFade = onCancelAutoFade,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
+            }
+            compact && activeTab == MixerViewTab.EQ -> {
                 MixerEqMatrix(
                     deckAEq = state.deckAEq,
                     deckBEq = state.deckBEq,
-                    compact = false,
+                    compact = true,
                     onDeckGainChange = onDeckGainChange,
                     onDeckEqChange = onDeckEqChange,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.weight(1f).fillMaxWidth()
                 )
             }
-            Row(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ChannelStrip(
-                    label = "CH A",
-                    value = state.deckAVolume,
-                    level = state.deckALevel,
-                    accent = DeckAAccent,
-                    compact = compact,
-                    onValueChange = onDeckAVolumeChange,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                )
-                ChannelStrip(
-                    label = "MST",
-                    value = state.masterVolume,
-                    level = state.masterLevel,
-                    accent = Color.White,
-                    compact = compact,
-                    onValueChange = onMasterVolumeChange,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                )
-                ChannelStrip(
-                    label = "CH B",
-                    value = state.deckBVolume,
-                    level = state.deckBLevel,
-                    accent = DeckBAccent,
-                    compact = compact,
-                    onValueChange = onDeckBVolumeChange,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
-                )
+            else -> {
+                if (!compact) {
+                    MixerEqMatrix(
+                        deckAEq = state.deckAEq,
+                        deckBEq = state.deckBEq,
+                        compact = false,
+                        onDeckGainChange = onDeckGainChange,
+                        onDeckEqChange = onDeckEqChange,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChannelStrip(
+                        label = "CH A",
+                        value = state.deckAVolume,
+                        level = state.deckALevel,
+                        accent = DeckAAccent,
+                        compact = compact,
+                        onValueChange = onDeckAVolumeChange,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    ChannelStrip(
+                        label = "MST",
+                        value = state.masterVolume,
+                        level = state.masterLevel,
+                        accent = Color.White,
+                        compact = compact,
+                        onValueChange = onMasterVolumeChange,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    ChannelStrip(
+                        label = "CH B",
+                        value = state.deckBVolume,
+                        level = state.deckBLevel,
+                        accent = DeckBAccent,
+                        compact = compact,
+                        onValueChange = onDeckBVolumeChange,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
             }
         }
 
-        // Crossfader + Manual / Auto Fade
+        // Always-visible Crossfader + Quick Transition Controls + Progress Indicator
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(7.dp))
                 .background(PanelElevated)
-                .border(1.dp, PanelBorder, RoundedCornerShape(7.dp))
+                .border(1.dp, if (state.autoFadeActive) SuccessAccent.copy(alpha = 0.6f) else PanelBorder, RoundedCornerShape(7.dp))
                 .padding(horizontal = 6.dp, vertical = if (compact) 3.dp else 5.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
@@ -194,24 +220,47 @@ internal fun MixerPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MiniPillButton(
-                    label = "◀ AUTO A",
-                    active = state.autoFadeActive && state.crossfader > 0.01f,
-                    accent = DeckAAccent,
-                    onClick = { onAutoFadeTo(0f) }
-                )
                 Text(
-                    if (state.autoFadeActive) "FADING…" else "X-FADE",
-                    color = if (state.autoFadeActive) DeckAAccent else Color(0xFF8FA0B2),
-                    fontSize = if (compact) 7.sp else 9.sp,
+                    "${state.fadeCurve.shortLabel} · ${state.fadeDurationSeconds.roundToInt()}s",
+                    color = Color(0xFF9FB0C2),
+                    fontSize = if (compact) 7.sp else 8.sp,
                     fontWeight = FontWeight.Bold
                 )
-                MiniPillButton(
-                    label = "AUTO B ▶",
-                    active = state.autoFadeActive && state.crossfader < 0.99f,
-                    accent = DeckBAccent,
-                    onClick = { onAutoFadeTo(1f) }
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (state.autoFadeActive) {
+                        Text(
+                            "${(state.autoFadeProgress * 100f).roundToInt()}%",
+                            color = SuccessAccent,
+                            fontSize = if (compact) 7.sp else 8.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        MiniPillButton("CANCEL", active = true, accent = DangerAccent, height = 16.dp, onClick = onCancelAutoFade)
+                    } else {
+                        MiniPillButton(
+                            "START ${state.fadeDirection.label}",
+                            active = false,
+                            accent = SuccessAccent,
+                            height = 16.dp,
+                            onClick = onStartAutoFade
+                        )
+                    }
+                }
+            }
+            if (state.autoFadeActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF0A0D12))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(state.autoFadeProgress.coerceIn(0f, 1f))
+                            .background(SuccessAccent)
+                    )
+                }
             }
             DjHorizontalSlider(
                 value = state.crossfader,
@@ -221,9 +270,217 @@ internal fun MixerPanel(
                 centerMark = 0.5f,
                 resetValue = 0.5f,
                 onValueChange = onCrossfaderChange,
-                modifier = Modifier.fillMaxWidth().height(if (compact) 20.dp else 26.dp)
+                modifier = Modifier.fillMaxWidth().height(if (compact) 18.dp else 24.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun AutoFadeControlPanel(
+    state: MixerConsoleState,
+    compact: Boolean,
+    onFadeCurveChange: (AutoFadeCurve) -> Unit,
+    onFadeDirectionChange: (AutoFadeDirection) -> Unit,
+    onFadeDurationChange: (Float) -> Unit,
+    onStartAutoFade: () -> Unit,
+    onCancelAutoFade: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp)
+    ) {
+        // Direction Row + Live DSP Gains Readout
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                MiniPillButton(
+                    label = AutoFadeDirection.A_TO_B.label,
+                    active = state.fadeDirection == AutoFadeDirection.A_TO_B,
+                    accent = DeckAAccent,
+                    height = if (compact) 18.dp else 22.dp,
+                    onClick = { onFadeDirectionChange(AutoFadeDirection.A_TO_B) }
+                )
+                MiniPillButton(
+                    label = AutoFadeDirection.B_TO_A.label,
+                    active = state.fadeDirection == AutoFadeDirection.B_TO_A,
+                    accent = DeckBAccent,
+                    height = if (compact) 18.dp else 22.dp,
+                    onClick = { onFadeDirectionChange(AutoFadeDirection.B_TO_A) }
+                )
+            }
+            Text(
+                "A:${(state.appliedFadeGainA * 100f).roundToInt()}% B:${(state.appliedFadeGainB * 100f).roundToInt()}%",
+                color = Color(0xFFD5E1EC),
+                fontSize = if (compact) 7.sp else 9.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        // 5 Fade Curves Selector
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            AutoFadeCurve.values().forEach { curve ->
+                val selected = state.fadeCurve == curve
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(if (compact) 18.dp else 22.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (selected) DeckBAccent.copy(alpha = 0.25f) else PanelElevated)
+                        .border(1.dp, if (selected) DeckBAccent else PanelBorder, RoundedCornerShape(4.dp))
+                        .clickable { onFadeCurveChange(curve) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        curve.shortLabel,
+                        color = if (selected) DeckBAccent else Color(0xFFB8C5D4),
+                        fontSize = if (compact) 6.sp else 8.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Live Mathematical Curve Preview Canvas (real gainA / gainB envelopes + playhead)
+        FadeCurvePreviewCanvas(
+            curve = state.fadeCurve,
+            crossfader = state.crossfader,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        )
+
+        // Duration Selector (1–30s, default 8s)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                "DUR",
+                color = Color(0xFF9FB0C2),
+                fontSize = if (compact) 7.sp else 9.sp,
+                fontWeight = FontWeight.Bold
+            )
+            DjHorizontalSlider(
+                value = state.fadeDurationSeconds,
+                valueRange = DjConsoleMath.MIN_AUTO_FADE_SECONDS..DjConsoleMath.MAX_AUTO_FADE_SECONDS,
+                accent = DeckAAccent,
+                resetValue = DjConsoleMath.DEFAULT_AUTO_FADE_SECONDS,
+                onValueChange = { onFadeDurationChange(it.roundToInt().toFloat()) },
+                modifier = Modifier.weight(1f).height(if (compact) 16.dp else 20.dp)
+            )
+            Text(
+                "${state.fadeDurationSeconds.roundToInt()}s",
+                color = DeckAAccent,
+                fontSize = if (compact) 8.sp else 10.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier.width(if (compact) 22.dp else 26.dp),
+                textAlign = TextAlign.End
+            )
+        }
+
+        // START & CANCEL Transition Action Buttons
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(if (compact) 22.dp else 28.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(SuccessAccent.copy(alpha = 0.22f))
+                    .border(1.dp, SuccessAccent, RoundedCornerShape(5.dp))
+                    .clickable(onClick = onStartAutoFade),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (state.autoFadeActive) "RESTART" else "START",
+                    color = SuccessAccent,
+                    fontSize = if (compact) 8.sp else 10.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(if (compact) 22.dp else 28.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (state.autoFadeActive) DangerAccent.copy(alpha = 0.22f) else PanelElevated)
+                    .border(1.dp, if (state.autoFadeActive) DangerAccent else PanelBorder, RoundedCornerShape(5.dp))
+                    .clickable(enabled = state.autoFadeActive, onClick = onCancelAutoFade),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "CANCEL",
+                    color = if (state.autoFadeActive) DangerAccent else Color(0xFF5A6878),
+                    fontSize = if (compact) 8.sp else 10.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FadeCurvePreviewCanvas(
+    curve: AutoFadeCurve,
+    crossfader: Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(Color(0xFF0A0E14))
+            .border(1.dp, Color(0xFF232D3B), RoundedCornerShape(5.dp))
+    ) {
+        val pad = 4.dp.toPx()
+        val w = (size.width - pad * 2f).coerceAtLeast(1f)
+        val h = (size.height - pad * 2f).coerceAtLeast(1f)
+        val steps = 40
+
+        // Center grid line
+        drawLine(
+            color = Color(0xFF1E2936),
+            start = Offset(pad + w * 0.5f, pad),
+            end = Offset(pad + w * 0.5f, pad + h),
+            strokeWidth = 1.dp.toPx()
+        )
+
+        val pathA = Path()
+        val pathB = Path()
+        for (i in 0..steps) {
+            val t = i / steps.toFloat()
+            val (gA, gB) = DjConsoleMath.evaluateFadeCurve(curve, t)
+            val x = pad + t * w
+            val yA = pad + (1f - gA.coerceIn(0f, 1f)) * h
+            val yB = pad + (1f - gB.coerceIn(0f, 1f)) * h
+            if (i == 0) {
+                pathA.moveTo(x, yA)
+                pathB.moveTo(x, yB)
+            } else {
+                pathA.lineTo(x, yA)
+                pathB.lineTo(x, yB)
+            }
+        }
+        drawPath(pathA, color = DeckAAccent, style = Stroke(width = 1.6.dp.toPx()))
+        drawPath(pathB, color = DeckBAccent, style = Stroke(width = 1.6.dp.toPx()))
+
+        // Current crossfader playhead line
+        val cx = pad + crossfader.coerceIn(0f, 1f) * w
+        drawLine(
+            color = Color.White.copy(alpha = 0.85f),
+            start = Offset(cx, pad),
+            end = Offset(cx, pad + h),
+            strokeWidth = 1.2.dp.toPx()
+        )
     }
 }
 
@@ -418,14 +675,12 @@ internal fun DjVerticalFader(
         val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
         val cx = size.width / 2f
 
-        // Tick marks
         for (i in 0..4) {
             val ty = padY + usableH * (i / 4f)
             drawLine(Color(0xFF334152), Offset(cx - 10.dp.toPx(), ty), Offset(cx - 5.dp.toPx(), ty), 1.dp.toPx())
             drawLine(Color(0xFF334152), Offset(cx + 5.dp.toPx(), ty), Offset(cx + 10.dp.toPx(), ty), 1.dp.toPx())
         }
 
-        // Rail slot
         drawRoundRect(
             color = Color(0xFF0A0D12),
             topLeft = Offset(cx - trackW / 2f, padY),
@@ -434,7 +689,6 @@ internal fun DjVerticalFader(
         )
 
         val thumbY = padY + (1f - clamped) * usableH
-        // Active fill
         drawRoundRect(
             color = accent.copy(alpha = 0.78f),
             topLeft = Offset(cx - trackW / 2f, thumbY),
@@ -442,7 +696,6 @@ internal fun DjVerticalFader(
             cornerRadius = CornerRadius(3.dp.toPx())
         )
 
-        // Tactile DJ fader cap
         val capW = (size.width * 0.86f).coerceAtLeast(16.dp.toPx())
         val capH = 12.dp.toPx()
         drawRoundRect(
@@ -544,7 +797,6 @@ internal fun DjHorizontalSlider(
         val cy = size.height / 2f
         val trackH = 4.dp.toPx()
 
-        // Rail background
         drawRoundRect(
             color = Color(0xFF0A0D12),
             topLeft = Offset(padX, cy - trackH / 2f),
@@ -554,7 +806,6 @@ internal fun DjHorizontalSlider(
 
         val thumbX = padX + fraction * usableW
 
-        // Optional center notch (for crossfader / EQ 0 dB)
         if (centerMark != null) {
             val centerFrac = ((centerMark - valueRange.start) / span).coerceIn(0f, 1f)
             val centerX = padX + centerFrac * usableW
@@ -582,7 +833,6 @@ internal fun DjHorizontalSlider(
             )
         }
 
-        // Optional Cue point marker on Deck Seek Bar
         if (markerValue != null && markerValue > valueRange.start) {
             val markerFrac = ((markerValue - valueRange.start) / span).coerceIn(0f, 1f)
             val mx = padX + markerFrac * usableW
@@ -594,7 +844,6 @@ internal fun DjHorizontalSlider(
             )
         }
 
-        // Handle cap
         val capW = 10.dp.toPx()
         val capH = (size.height * 0.78f).coerceIn(10.dp.toPx(), 18.dp.toPx())
         drawRoundRect(

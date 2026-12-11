@@ -10,12 +10,15 @@ constexpr float kMinGainDb = -12.0F;
 constexpr float kMaxGainDb = 12.0F;
 constexpr float kMinEqDb = -18.0F;
 constexpr float kMaxEqDb = 12.0F;
+constexpr float kMinFadeDurationSec = 1.0F;
+constexpr float kMaxFadeDurationSec = 30.0F;
 constexpr double kLowShelfHz = 250.0;
 constexpr double kMidPeakHz = 1000.0;
 constexpr double kHighShelfHz = 4000.0;
 constexpr double kShelfQ = 0.7071;
 constexpr double kMidQ = 0.8;
 constexpr double kEndOfTrackToleranceSeconds = 0.05;
+constexpr double kGainSmoothingTimeSeconds = 0.008;
 
 float dbToLinear(float db) noexcept {
     return std::pow(10.0F, db / 20.0F);
@@ -31,14 +34,50 @@ void updateMeterLevel(std::atomic<float>& target, float blockPeak) noexcept {
 
 AudioEngine::~AudioEngine() {
     shutdown();
-    {
-        std::lock_guard<std::mutex> lock(lifecycleMutex);
-        deckA.transport.setSource(nullptr);
-        deckB.transport.setSource(nullptr);
-        deckA.readerSource.reset();
-        deckB.readerSource.reset();
-    }
     readAheadThread.stopThread(2000);
+}
+
+void AudioEngine::evaluateFadeCurve(int curveMode, float rawX, float& outGainA, float& outGainB) noexcept {
+    const auto x = std::clamp(rawX, 0.0F, 1.0F);
+    switch (curveMode) {
+        case static_cast<int>(FadeCurve::Linear): {
+            outGainA = 1.0F - x;
+            outGainB = x;
+            break;
+        }
+        case static_cast<int>(FadeCurve::Smooth): {
+            // Raised cosine (C-infinity smooth, zero slope at endpoints, sum == 1.0)
+            const auto f = 0.5F * (1.0F - std::cos(juce::MathConstants<float>::pi * x));
+            outGainA = 1.0F - f;
+            outGainB = f;
+            break;
+        }
+        case static_cast<int>(FadeCurve::SharpCut): {
+            // Normalized steep logistic DJ cut around midpoint (k = 20, C-infinity click-free, sum == 1.0)
+            constexpr float k = 20.0F;
+            const auto sigMin = 1.0F / (1.0F + std::exp(0.5F * k));
+            const auto sigMax = 1.0F / (1.0F + std::exp(-0.5F * k));
+            const auto sig = 1.0F / (1.0F + std::exp(-k * (x - 0.5F)));
+            const auto f = std::clamp((sig - sigMin) / (sigMax - sigMin), 0.0F, 1.0F);
+            outGainA = 1.0F - f;
+            outGainB = f;
+            break;
+        }
+        case static_cast<int>(FadeCurve::SCurve): {
+            // Quintic smootherstep: 6x^5 - 15x^4 + 10x^3 (C^2 smooth, pronounced S-curve dwell, sum == 1.0)
+            const auto f = x * x * x * (x * (6.0F * x - 15.0F) + 10.0F);
+            outGainA = 1.0F - f;
+            outGainB = f;
+            break;
+        }
+        case static_cast<int>(FadeCurve::ConstantPower):
+        default: {
+            // Constant power: gainA^2 + gainB^2 == 1.0 (-3 dB at center)
+            outGainA = std::cos(x * juce::MathConstants<float>::halfPi);
+            outGainB = std::sin(x * juce::MathConstants<float>::halfPi);
+            break;
+        }
+    }
 }
 
 void AudioEngine::initialise() {
@@ -204,18 +243,8 @@ double AudioEngine::cueDeck(int deckIndex) {
     }
 
     const auto duration = std::max(0.0, deck.transport.getLengthInSeconds());
-    if (deck.transport.isPlaying()) {
+    if (deck.transport.isPlaying() || isAtEndOfTrack(deck.transport)) {
         deck.transport.stop();
-        const auto cuePos = clampCuePosition(deck.cuePositionSeconds.load(std::memory_order_acquire), duration);
-        deck.cuePositionSeconds.store(cuePos, std::memory_order_release);
-        deck.transport.setPosition(cuePos);
-        deck.level.store(0.0F, std::memory_order_relaxed);
-        return cuePos;
-    }
-
-    // If the deck stopped at end-of-track, do not overwrite CUE with EOF:
-    // return cleanly to the existing safe CUE point (or 0.0).
-    if (isAtEndOfTrack(deck.transport)) {
         const auto cuePos = clampCuePosition(deck.cuePositionSeconds.load(std::memory_order_acquire), duration);
         deck.cuePositionSeconds.store(cuePos, std::memory_order_release);
         deck.transport.setPosition(cuePos);
@@ -261,6 +290,7 @@ double AudioEngine::getDeckCueSeconds(int deckIndex) const noexcept {
 
 void AudioEngine::setCrossfader(float value) noexcept {
     autoFadeActive.store(false, std::memory_order_release);
+    autoFadeProgress.store(0.0F, std::memory_order_relaxed);
     crossfader.store(std::clamp(value, 0.0F, 1.0F), std::memory_order_relaxed);
 }
 
@@ -268,23 +298,59 @@ float AudioEngine::getCrossfader() const noexcept {
     return crossfader.load(std::memory_order_relaxed);
 }
 
-void AudioEngine::triggerAutoFade(float targetValue, float durationSeconds) noexcept {
-    const auto clampedTarget = std::clamp(targetValue, 0.0F, 1.0F);
-    const auto clampedDuration = std::clamp(durationSeconds, 0.2F, 15.0F);
-    const auto current = crossfader.load(std::memory_order_relaxed);
-    const auto distance = std::fabs(clampedTarget - current);
-    if (distance < 0.002F) {
+void AudioEngine::setCrossfaderCurve(int curveMode) noexcept {
+    crossfaderCurve.store(std::clamp(curveMode, 0, 4), std::memory_order_relaxed);
+}
+
+int AudioEngine::getCrossfaderCurve() const noexcept {
+    return crossfaderCurve.load(std::memory_order_relaxed);
+}
+
+void AudioEngine::startAutoFade(int direction, float durationSeconds, int curveMode) noexcept {
+    const auto clampedCurve = std::clamp(curveMode, 0, 4);
+    const auto clampedDuration = std::clamp(durationSeconds, kMinFadeDurationSec, kMaxFadeDurationSec);
+    const auto targetX = (direction == 0) ? 1.0F : 0.0F;
+    const auto startX = crossfader.load(std::memory_order_relaxed);
+
+    crossfaderCurve.store(clampedCurve, std::memory_order_relaxed);
+    autoFadeDurationSeconds.store(clampedDuration, std::memory_order_relaxed);
+
+    if (std::fabs(targetX - startX) < 0.001F) {
         autoFadeActive.store(false, std::memory_order_release);
-        crossfader.store(clampedTarget, std::memory_order_relaxed);
+        crossfader.store(targetX, std::memory_order_relaxed);
+        autoFadeProgress.store(1.0F, std::memory_order_relaxed);
         return;
     }
-    autoFadeTarget.store(clampedTarget, std::memory_order_relaxed);
-    autoFadeRatePerSecond.store(std::max(distance / clampedDuration, 0.05F), std::memory_order_relaxed);
+
+    autoFadeStartX.store(startX, std::memory_order_relaxed);
+    autoFadeTargetX.store(targetX, std::memory_order_relaxed);
+    autoFadeProgress.store(0.0F, std::memory_order_relaxed);
+    autoFadeStartSeq.fetch_add(1, std::memory_order_release);
     autoFadeActive.store(true, std::memory_order_release);
+}
+
+void AudioEngine::cancelAutoFade() noexcept {
+    autoFadeActive.store(false, std::memory_order_release);
+    autoFadeProgress.store(0.0F, std::memory_order_relaxed);
+}
+
+void AudioEngine::triggerAutoFade(float targetValue, float durationSeconds) noexcept {
+    const auto direction = targetValue >= 0.5F ? 0 : 1;
+    startAutoFade(direction, durationSeconds, crossfaderCurve.load(std::memory_order_relaxed));
 }
 
 bool AudioEngine::isAutoFadeActive() const noexcept {
     return autoFadeActive.load(std::memory_order_acquire);
+}
+
+float AudioEngine::getAutoFadeProgress() const noexcept {
+    return autoFadeProgress.load(std::memory_order_relaxed);
+}
+
+float AudioEngine::getDeckFadeGain(int deckIndex) const noexcept {
+    if (deckIndex == 0) return lastFadeGainA.load(std::memory_order_relaxed);
+    if (deckIndex == 1) return lastFadeGainB.load(std::memory_order_relaxed);
+    return 0.0F;
 }
 
 void AudioEngine::setDeckVolume(int deckIndex, float volume) noexcept {
@@ -381,6 +447,7 @@ void AudioEngine::shutdown() {
     std::lock_guard<std::mutex> lock(lifecycleMutex);
 
     autoFadeActive.store(false, std::memory_order_release);
+    autoFadeProgress.store(0.0F, std::memory_order_relaxed);
     deckA.transport.stop();
     deckB.transport.stop();
     deckA.level.store(0.0F, std::memory_order_relaxed);
@@ -428,7 +495,13 @@ void AudioEngine::updateDeckEqIfNeeded(DeckChannel& deck, double sampleRate) noe
     }
 }
 
-void AudioEngine::processDeckChunk(DeckChannel& deck, int numSamples, double sampleRate, float& peakOut) noexcept {
+void AudioEngine::processDeckChunk(
+    DeckChannel& deck,
+    int numSamples,
+    double sampleRate,
+    float smoothAlpha,
+    float& peakOut
+) noexcept {
     deck.buffer.clear(0, numSamples);
     juce::AudioSourceChannelInfo deckInfo(&deck.buffer, 0, numSamples);
     deck.transport.getNextAudioBlock(deckInfo);
@@ -442,25 +515,29 @@ void AudioEngine::processDeckChunk(DeckChannel& deck, int numSamples, double sam
     }
     updateDeckEqIfNeeded(deck, sampleRate);
 
-    const auto channelGain = deck.volume.load(std::memory_order_relaxed) *
+    const auto targetChannelGain = deck.volume.load(std::memory_order_relaxed) *
         dbToLinear(deck.gainDb.load(std::memory_order_relaxed));
 
-    float peak = 0.0F;
-    for (int ch = 0; ch < 2; ++ch) {
-        auto* samples = deck.buffer.getWritePointer(ch);
-        deck.lowFilter[ch].processSamples(samples, numSamples);
-        deck.midFilter[ch].processSamples(samples, numSamples);
-        deck.highFilter[ch].processSamples(samples, numSamples);
+    auto* left = deck.buffer.getWritePointer(0);
+    auto* right = deck.buffer.getWritePointer(1);
+    deck.lowFilter[0].processSamples(left, numSamples);
+    deck.midFilter[0].processSamples(left, numSamples);
+    deck.highFilter[0].processSamples(left, numSamples);
+    deck.lowFilter[1].processSamples(right, numSamples);
+    deck.midFilter[1].processSamples(right, numSamples);
+    deck.highFilter[1].processSamples(right, numSamples);
 
-        for (int i = 0; i < numSamples; ++i) {
-            const auto value = samples[i] * channelGain;
-            samples[i] = value;
-            const auto absVal = std::fabs(value);
-            if (absVal > peak) {
-                peak = absVal;
-            }
-        }
+    float gain = deck.smoothedChannelGain;
+    float peak = 0.0F;
+    for (int i = 0; i < numSamples; ++i) {
+        gain += smoothAlpha * (targetChannelGain - gain);
+        const auto lVal = left[i] * gain;
+        const auto rVal = right[i] * gain;
+        left[i] = lVal;
+        right[i] = rVal;
+        peak = std::max(peak, std::max(std::fabs(lVal), std::fabs(rVal)));
     }
+    deck.smoothedChannelGain = gain;
     peakOut = peak;
 }
 
@@ -468,6 +545,21 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) 
     const auto actualSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     const auto capacity = std::max(samplesPerBlockExpected, 1024);
     currentSampleRate.store(actualSampleRate, std::memory_order_release);
+
+    gainSmoothingAlpha = static_cast<float>(1.0 - std::exp(-1.0 / (kGainSmoothingTimeSeconds * actualSampleRate)));
+    evaluateFadeCurve(
+        crossfaderCurve.load(std::memory_order_relaxed),
+        crossfader.load(std::memory_order_relaxed),
+        smoothedFadeGainA,
+        smoothedFadeGainB
+    );
+    lastFadeGainA.store(smoothedFadeGainA, std::memory_order_relaxed);
+    lastFadeGainB.store(smoothedFadeGainB, std::memory_order_relaxed);
+    smoothedMasterGain = masterVolume.load(std::memory_order_relaxed);
+    deckA.smoothedChannelGain = deckA.volume.load(std::memory_order_relaxed) *
+        dbToLinear(deckA.gainDb.load(std::memory_order_relaxed));
+    deckB.smoothedChannelGain = deckB.volume.load(std::memory_order_relaxed) *
+        dbToLinear(deckB.gainDb.load(std::memory_order_relaxed));
 
     deckA.buffer.setSize(2, capacity, false, false, true);
     deckB.buffer.setSize(2, capacity, false, false, true);
@@ -509,7 +601,8 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
     const auto sampleRate = currentSampleRate.load(std::memory_order_relaxed);
     const auto safeRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     const auto outputChannels = output->getNumChannels();
-    const auto masterGain = masterVolume.load(std::memory_order_relaxed);
+    const auto targetMasterGain = masterVolume.load(std::memory_order_relaxed);
+    const auto alpha = gainSmoothingAlpha;
 
     float deckABlockPeak = 0.0F;
     float deckBBlockPeak = 0.0F;
@@ -521,77 +614,116 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
 
         float chunkPeakA = 0.0F;
         float chunkPeakB = 0.0F;
-        processDeckChunk(deckA, chunkSize, safeRate, chunkPeakA);
-        processDeckChunk(deckB, chunkSize, safeRate, chunkPeakB);
+        processDeckChunk(deckA, chunkSize, safeRate, alpha, chunkPeakA);
+        processDeckChunk(deckB, chunkSize, safeRate, alpha, chunkPeakB);
         deckABlockPeak = std::max(deckABlockPeak, chunkPeakA);
         deckBBlockPeak = std::max(deckBBlockPeak, chunkPeakB);
 
         const auto fading = autoFadeActive.load(std::memory_order_acquire);
-        auto x = crossfader.load(std::memory_order_relaxed);
-        const auto targetX = autoFadeTarget.load(std::memory_order_relaxed);
-        const auto stepPerSample = fading
-            ? static_cast<float>(autoFadeRatePerSecond.load(std::memory_order_relaxed) / safeRate)
-            : 0.0F;
+        const auto curve = crossfaderCurve.load(std::memory_order_relaxed);
+        const auto* aL = deckA.buffer.getReadPointer(0);
+        const auto* aR = deckA.buffer.getReadPointer(1);
+        const auto* bL = deckB.buffer.getReadPointer(0);
+        const auto* bR = deckB.buffer.getReadPointer(1);
+        auto* outL = outputChannels > 0 ? output->getWritePointer(0, info.startSample + processed) : nullptr;
+        auto* outR = outputChannels > 1 ? output->getWritePointer(1, info.startSample + processed) : nullptr;
 
-        if (!fading) {
-            const auto gainA = std::cos(x * juce::MathConstants<float>::halfPi);
-            const auto gainB = std::sin(x * juce::MathConstants<float>::halfPi);
-            for (int channel = 0; channel < outputChannels; ++channel) {
-                const auto sourceChannel = channel < 2 ? channel : 0;
-                auto* destination = output->getWritePointer(channel, info.startSample + processed);
-                const auto* a = deckA.buffer.getReadPointer(sourceChannel);
-                const auto* b = deckB.buffer.getReadPointer(sourceChannel);
-
-                for (int sample = 0; sample < chunkSize; ++sample) {
-                    const auto mixed = std::clamp((a[sample] * gainA + b[sample] * gainB) * masterGain, -1.0F, 1.0F);
-                    destination[sample] = mixed;
-                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixed));
-                }
+        if (fading) {
+            const auto seq = autoFadeStartSeq.load(std::memory_order_acquire);
+            if (seq != appliedAutoFadeSeq) {
+                audioFadeStartX = autoFadeStartX.load(std::memory_order_relaxed);
+                audioFadeTargetX = autoFadeTargetX.load(std::memory_order_relaxed);
+                const auto durSec = std::clamp(
+                    autoFadeDurationSeconds.load(std::memory_order_relaxed),
+                    kMinFadeDurationSec,
+                    kMaxFadeDurationSec
+                );
+                audioFadeElapsedSamples = 0.0;
+                audioFadeTotalSamples = std::max(1.0, static_cast<double>(durSec) * safeRate);
+                appliedAutoFadeSeq = seq;
             }
-        } else {
-            const auto* aL = deckA.buffer.getReadPointer(0);
-            const auto* aR = deckA.buffer.getReadPointer(1);
-            const auto* bL = deckB.buffer.getReadPointer(0);
-            const auto* bR = deckB.buffer.getReadPointer(1);
-            auto* outL = outputChannels > 0 ? output->getWritePointer(0, info.startSample + processed) : nullptr;
-            auto* outR = outputChannels > 1 ? output->getWritePointer(1, info.startSample + processed) : nullptr;
 
-            bool finished = false;
+            float currentX = audioFadeStartX;
+            float progress = 0.0F;
             for (int sample = 0; sample < chunkSize; ++sample) {
-                if (x < targetX) {
-                    x = std::min(targetX, x + stepPerSample);
-                    if (x >= targetX) finished = true;
-                } else if (x > targetX) {
-                    x = std::max(targetX, x - stepPerSample);
-                    if (x <= targetX) finished = true;
-                } else {
-                    finished = true;
-                }
+                audioFadeElapsedSamples += 1.0;
+                progress = std::clamp(
+                    static_cast<float>(audioFadeElapsedSamples / audioFadeTotalSamples),
+                    0.0F,
+                    1.0F
+                );
+                currentX = audioFadeStartX + (audioFadeTargetX - audioFadeStartX) * progress;
 
-                const auto gainA = std::cos(x * juce::MathConstants<float>::halfPi);
-                const auto gainB = std::sin(x * juce::MathConstants<float>::halfPi);
+                float targetGainA = 0.0F;
+                float targetGainB = 0.0F;
+                evaluateFadeCurve(curve, currentX, targetGainA, targetGainB);
+
+                smoothedFadeGainA += alpha * (targetGainA - smoothedFadeGainA);
+                smoothedFadeGainB += alpha * (targetGainB - smoothedFadeGainB);
+                smoothedMasterGain += alpha * (targetMasterGain - smoothedMasterGain);
 
                 if (outL != nullptr) {
-                    const auto mixedL = std::clamp((aL[sample] * gainA + bL[sample] * gainB) * masterGain, -1.0F, 1.0F);
+                    const auto mixedL = std::clamp(
+                        (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB) * smoothedMasterGain,
+                        -1.0F,
+                        1.0F
+                    );
                     outL[sample] = mixedL;
                     masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedL));
                 }
                 if (outR != nullptr) {
-                    const auto mixedR = std::clamp((aR[sample] * gainA + bR[sample] * gainB) * masterGain, -1.0F, 1.0F);
+                    const auto mixedR = std::clamp(
+                        (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB) * smoothedMasterGain,
+                        -1.0F,
+                        1.0F
+                    );
                     outR[sample] = mixedR;
                     masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedR));
                 }
             }
 
-            crossfader.store(x, std::memory_order_relaxed);
-            if (finished) {
+            crossfader.store(currentX, std::memory_order_relaxed);
+            autoFadeProgress.store(progress, std::memory_order_relaxed);
+            if (progress >= 1.0F) {
                 autoFadeActive.store(false, std::memory_order_release);
+            }
+        } else {
+            const auto x = crossfader.load(std::memory_order_relaxed);
+            float targetGainA = 0.0F;
+            float targetGainB = 0.0F;
+            evaluateFadeCurve(curve, x, targetGainA, targetGainB);
+
+            for (int sample = 0; sample < chunkSize; ++sample) {
+                smoothedFadeGainA += alpha * (targetGainA - smoothedFadeGainA);
+                smoothedFadeGainB += alpha * (targetGainB - smoothedFadeGainB);
+                smoothedMasterGain += alpha * (targetMasterGain - smoothedMasterGain);
+
+                if (outL != nullptr) {
+                    const auto mixedL = std::clamp(
+                        (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB) * smoothedMasterGain,
+                        -1.0F,
+                        1.0F
+                    );
+                    outL[sample] = mixedL;
+                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedL));
+                }
+                if (outR != nullptr) {
+                    const auto mixedR = std::clamp(
+                        (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB) * smoothedMasterGain,
+                        -1.0F,
+                        1.0F
+                    );
+                    outR[sample] = mixedR;
+                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedR));
+                }
             }
         }
 
         processed += chunkSize;
     }
 
+    lastFadeGainA.store(smoothedFadeGainA, std::memory_order_relaxed);
+    lastFadeGainB.store(smoothedFadeGainB, std::memory_order_relaxed);
     updateMeterLevel(deckA.level, deckABlockPeak);
     updateMeterLevel(deckB.level, deckBBlockPeak);
     updateMeterLevel(masterLevel, masterBlockPeak);

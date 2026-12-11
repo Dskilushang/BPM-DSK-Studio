@@ -40,13 +40,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val activeCacheFiles = arrayOfNulls<File>(2)
     private val cacheSlotCounters = intArrayOf(0, 0)
+    private lateinit var libraryStore: MusicLibraryStore
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        libraryStore = MusicLibraryStore(this)
         DiagnosticJournal.initialize(this)
         DiagnosticJournal.write("INFO", "MainActivity onCreate.")
         cleanupStaleDeckCacheIfIdle()
@@ -56,7 +59,7 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4202)
         }
 
-        val initializationMessage = "Prêt · Initialisez l'audio ou chargez un titre (Deck A / B)."
+        val initializationMessage = "Prêt · Bibliothèque, Multi-Playlists & Auto Fader 5 courbes actifs."
 
         setContent {
             MaterialTheme(
@@ -70,23 +73,17 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = ConsoleBg) {
                     DeckStudioScreen(
                         initializationMessage = initializationMessage,
+                        libraryStore = libraryStore,
+                        onTakePersistableRead = { uri -> takePersistableReadPermission(uri) },
+                        onExtractMetadata = { uri -> AudioMetadataExtractor.extractTrack(this, uri) },
+                        onRefreshLibraryIo = { libraryStore.refreshLibrary(this) },
+                        onImportPlaylistJsonIo = { uri -> importPlaylistFromUri(uri) },
+                        onExportPlaylistJsonIo = { uri, json -> writeTextToUri(uri, json) },
                         onStartPlaybackService = { deck, title -> startAudioPlaybackService(deck, title) },
                         onStopPlaybackServiceIfIdle = { stopAudioPlaybackServiceIfIdle() },
                         onInitializeEngine = { initializeNativeAudio() },
                         copySelectedAudio = { uri, deck -> copyAudioToCache(uri, deck) },
                         onDeckFileCommitted = { deck, newPath -> commitDeckCacheFile(deck, newPath) },
-                        loadSavedPlaylist = { MusicLibraryStore(this).getPlaylist() },
-                        addPlaylistTrack = { uri, title ->
-                            runCatching {
-                                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }.onFailure {
-                                DiagnosticJournal.write("WARN", "Permission persistante URI refusée : ${it.message}")
-                            }
-                            MusicLibraryStore(this).addToPlaylist(uri, title)
-                        },
-                        removePlaylistTrack = { uri -> MusicLibraryStore(this).removeFromPlaylist(uri) },
-                        movePlaylistTrack = { uri, direction -> MusicLibraryStore(this).moveTrack(uri, direction) },
-                        loadPlaylistTrack = { uri, deck -> copyAudioToCache(Uri.parse(uri), deck) },
                         readJournal = { DiagnosticJournal.read() },
                         clearJournal = { DiagnosticJournal.clear() },
                         copyJournal = {
@@ -104,6 +101,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun takePersistableReadPermission(uri: Uri) {
+        runCatching {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }.onFailure {
+            DiagnosticJournal.write("WARN", "Permission persistante URI refusée : ${it.message}")
+        }
+    }
+
+    private fun importPlaylistFromUri(uri: Uri): PlaylistImportReport {
+        val json = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            ?: error("Impossible de lire le fichier de playlist sélectionné.")
+        return libraryStore.importPlaylistJson(this, json)
+    }
+
+    private fun writeTextToUri(uri: Uri, content: String) {
+        contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) }
+            ?: error("Impossible d'écrire le fichier de playlist.")
     }
 
     private fun initializeNativeAudio(): Pair<String, String> {
@@ -140,7 +156,7 @@ class MainActivity : ComponentActivity() {
             requireNotNull(input) { "Impossible d'ouvrir le fichier sélectionné." }
             target.outputStream().use { output -> input.copyTo(output) }
         }
-        DiagnosticJournal.write("INFO", "Fichier copié : $displayName; taille=${target.length()} octets.")
+        DiagnosticJournal.write("INFO", "Fichier copié pour lecture Deck : $displayName; taille=${target.length()} octets.")
         return target.absolutePath to displayName
     }
 
@@ -219,16 +235,17 @@ private data class DeckUiState(
 @Composable
 private fun DeckStudioScreen(
     initializationMessage: String,
+    libraryStore: MusicLibraryStore,
+    onTakePersistableRead: (Uri) -> Unit,
+    onExtractMetadata: (Uri) -> LibraryTrack,
+    onRefreshLibraryIo: () -> LibraryRefreshReport,
+    onImportPlaylistJsonIo: (Uri) -> PlaylistImportReport,
+    onExportPlaylistJsonIo: (Uri, String) -> Unit,
     onStartPlaybackService: (Int, String) -> Unit,
     onStopPlaybackServiceIfIdle: () -> Unit,
     onInitializeEngine: () -> Pair<String, String>,
     copySelectedAudio: (Uri, Int) -> Pair<String, String>,
     onDeckFileCommitted: (Int, String) -> Unit,
-    loadSavedPlaylist: () -> List<PlaylistTrack>,
-    addPlaylistTrack: (Uri, String) -> List<PlaylistTrack>,
-    removePlaylistTrack: (String) -> List<PlaylistTrack>,
-    movePlaylistTrack: (String, Int) -> List<PlaylistTrack>,
-    loadPlaylistTrack: (String, Int) -> Pair<String, String>,
     readJournal: () -> String,
     clearJournal: () -> Unit,
     copyJournal: () -> Unit
@@ -242,16 +259,36 @@ private fun DeckStudioScreen(
     var deckB by remember { mutableStateOf(DeckUiState()) }
     var mixerState by remember { mutableStateOf(MixerConsoleState()) }
 
+    var librarySnapshot by remember { mutableStateOf(libraryStore.loadSnapshot()) }
+    var libraryBusy by remember { mutableStateOf(false) }
+    var relinkTargetTrack by remember { mutableStateOf<LibraryTrack?>(null) }
+    var pendingExportJson by remember { mutableStateOf<String?>(null) }
+
     var selectingDeck by remember { mutableIntStateOf(0) }
     var showJournal by remember { mutableStateOf(false) }
     var journalContent by remember { mutableStateOf("") }
-    val playlist = remember { mutableStateListOf<PlaylistTrack>().apply { addAll(loadSavedPlaylist()) } }
+
+    // Initial background availability check & metadata enrichment off UI thread
+    LaunchedEffect(Unit) {
+        if (librarySnapshot.library.isNotEmpty()) {
+            libraryBusy = true
+            runCatching {
+                val report = withContext(Dispatchers.IO) { onRefreshLibraryIo() }
+                librarySnapshot = report.snapshot
+                if (report.missingTracks > 0) {
+                    status = "Bibliothèque vérifiée : ${report.availableTracks} dispo, ${report.missingTracks} indisponible(s)."
+                }
+            }
+            libraryBusy = false
+        }
+    }
 
     fun applyMixerSettingsToNative(state: MixerConsoleState) {
         if (!AudioBridge.isSubsystemInitialized()) return
         AudioBridge.nativeSetDeckVolume(0, state.deckAVolume)
         AudioBridge.nativeSetDeckVolume(1, state.deckBVolume)
         AudioBridge.nativeSetMasterVolume(state.masterVolume)
+        AudioBridge.nativeSetCrossfaderCurve(state.fadeCurve.nativeId)
         AudioBridge.nativeSetCrossfader(state.crossfader)
         AudioBridge.nativeSetDeckGainDb(0, state.deckAEq.gainDb)
         AudioBridge.nativeSetDeckEq(0, 0, state.deckAEq.lowDb)
@@ -289,16 +326,17 @@ private fun DeckStudioScreen(
 
     fun loadAudioAsync(
         deckIndex: Int,
-        addToPlaylistUri: Uri?,
-        copyBlock: () -> Pair<String, String>
+        sourceUri: Uri,
+        addToActivePlaylist: Boolean,
+        knownTitle: String? = null
     ) {
         scope.launch {
             updateDeckState(deckIndex) { it.copy(loading = true) }
             status = "Chargement Deck ${if (deckIndex == 0) "A" else "B"}…"
             runCatching {
                 if (!ensureEngineReady()) error(status)
-                val (path, name, duration) = withContext(Dispatchers.IO) {
-                    val (copiedPath, displayName) = copyBlock()
+                val (path, displayTitle, duration, updatedSnapshot) = withContext(Dispatchers.IO) {
+                    val (copiedPath, displayName) = copySelectedAudio(sourceUri, deckIndex)
                     val error = AudioBridge.nativeLoadDeck(deckIndex, copiedPath)
                     DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck($deckIndex) : ${error.ifBlank { "OK" }}")
                     if (error.isNotBlank()) {
@@ -307,11 +345,23 @@ private fun DeckStudioScreen(
                     }
                     onDeckFileCommitted(deckIndex, copiedPath)
                     val len = AudioBridge.nativeGetDeckDurationSeconds(deckIndex).toFloat().coerceAtLeast(0f)
-                    Triple(copiedPath, displayName, len)
+
+                    val extracted = onExtractMetadata(sourceUri).let { meta ->
+                        if (meta.durationSeconds == null && len > 0f) meta.copy(durationSeconds = len.toDouble()) else meta
+                    }
+                    val snap = if (addToActivePlaylist) {
+                        onTakePersistableRead(sourceUri)
+                        libraryStore.addTrackToPlaylist(librarySnapshot.activePlaylistId, extracted)
+                    } else {
+                        libraryStore.upsertLibraryTracks(listOf(extracted))
+                    }
+                    val title = knownTitle?.takeIf { it.isNotBlank() } ?: extracted.title.ifBlank { displayName }
+                    Quadruple(copiedPath, title, len, snap)
                 }
+                librarySnapshot = updatedSnapshot
                 updateDeckState(deckIndex) {
                     DeckUiState(
-                        fileName = name,
+                        fileName = displayTitle,
                         loaded = true,
                         loading = false,
                         playing = false,
@@ -320,23 +370,25 @@ private fun DeckStudioScreen(
                         cueSeconds = 0f
                     )
                 }
-                if (addToPlaylistUri != null) {
-                    val updated = withContext(Dispatchers.IO) { addPlaylistTrack(addToPlaylistUri, name) }
-                    playlist.clear()
-                    playlist.addAll(updated)
-                }
                 onStopPlaybackServiceIfIdle()
-                status = "\"$name\" prêt dans Deck ${if (deckIndex == 0) "A" else "B"}."
+                status = "\"$displayTitle\" prêt dans Deck ${if (deckIndex == 0) "A" else "B"}."
                 DiagnosticJournal.write("INFO", "Deck $deckIndex chargé ($path).")
             }.onFailure { err ->
                 updateDeckState(deckIndex) { it.copy(loading = false) }
+                // If loading failed because the URI became unavailable, reflect it in library
+                val refreshedSnap = withContext(Dispatchers.IO) {
+                    val existing = librarySnapshot.library.firstOrNull { it.uri == sourceUri.toString() }
+                    if (existing != null) libraryStore.upsertLibraryTracks(listOf(existing.copy(available = false)))
+                    else librarySnapshot
+                }
+                librarySnapshot = refreshedSnap
                 DiagnosticJournal.write("ERROR", "Échec chargement Deck $deckIndex : ${err.javaClass.name}: ${err.message}")
                 status = "Erreur chargement : ${err.message.orEmpty()}"
             }
         }
     }
 
-    // Continuous synchronization with native engine (VU meters, Auto Fade, MediaSession, track end)
+    // Continuous synchronization with native engine (VU meters, Auto Fade DSP, MediaSession, track end)
     LaunchedEffect(engineReady) {
         var wasAnyPlaying = false
         var wasFading = false
@@ -371,6 +423,9 @@ private fun DeckStudioScreen(
             mixerState = mixerState.copy(
                 crossfader = if (syncCrossfader) AudioBridge.nativeGetCrossfader() else mixerState.crossfader,
                 autoFadeActive = fading,
+                autoFadeProgress = if (fading) AudioBridge.nativeGetAutoFadeProgress() else if (wasFading) 1f else 0f,
+                appliedFadeGainA = AudioBridge.nativeGetDeckFadeGain(0),
+                appliedFadeGainB = AudioBridge.nativeGetDeckFadeGain(1),
                 deckALevel = AudioBridge.nativeGetDeckLevel(0),
                 deckBLevel = AudioBridge.nativeGetDeckLevel(1),
                 masterLevel = AudioBridge.nativeGetMasterLevel()
@@ -387,13 +442,150 @@ private fun DeckStudioScreen(
         }
     }
 
-    val filePicker = rememberLauncherForActivityResult(
+    // SAF Launchers
+    val deckFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             val targetDeck = selectingDeck
             DiagnosticJournal.write("INFO", "Sélection audio reçue pour Deck ${if (targetDeck == 0) "A" else "B"}.")
-            loadAudioAsync(targetDeck, addToPlaylistUri = uri) { copySelectedAudio(uri, targetDeck) }
+            loadAudioAsync(targetDeck, sourceUri = uri, addToActivePlaylist = true)
+        }
+    }
+
+    val libraryImportPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                libraryBusy = true
+                status = "Indexation de ${uris.size} fichier(s) audio…"
+                runCatching {
+                    val updated = withContext(Dispatchers.IO) {
+                        val extracted = uris.map { uri ->
+                            onTakePersistableRead(uri)
+                            onExtractMetadata(uri)
+                        }
+                        libraryStore.upsertLibraryTracks(extracted)
+                    }
+                    librarySnapshot = updated
+                    status = "${uris.size} fichier(s) indexé(s) dans la Bibliothèque (sans duplication)."
+                    DiagnosticJournal.write("INFO", "Bibliothèque : ${uris.size} fichier(s) indexé(s).")
+                }.onFailure { err ->
+                    status = "Erreur indexation : ${err.message.orEmpty()}"
+                    DiagnosticJournal.write("ERROR", "Indexation bibliothèque : ${err.message}")
+                }
+                libraryBusy = false
+            }
+        }
+    }
+
+    val relinkSinglePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val missing = relinkTargetTrack
+        relinkTargetTrack = null
+        if (uri != null && missing != null) {
+            scope.launch {
+                libraryBusy = true
+                runCatching {
+                    val updated = withContext(Dispatchers.IO) {
+                        onTakePersistableRead(uri)
+                        val replacement = onExtractMetadata(uri)
+                        libraryStore.relinkTrack(missing.uri, replacement)
+                    }
+                    librarySnapshot = updated
+                    status = "\"${missing.title}\" réassocié avec succès."
+                    DiagnosticJournal.write("INFO", "Réassociation URI réussie pour ${missing.title}.")
+                }.onFailure { err ->
+                    status = "Échec réassociation : ${err.message.orEmpty()}"
+                }
+                libraryBusy = false
+            }
+        }
+    }
+
+    val batchRelinkPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                libraryBusy = true
+                status = "Recherche de correspondances pour les fichiers manquants…"
+                runCatching {
+                    val (updated, relinkedCount) = withContext(Dispatchers.IO) {
+                        val candidates = uris.map { uri ->
+                            onTakePersistableRead(uri)
+                            onExtractMetadata(uri)
+                        }
+                        var snap = libraryStore.loadSnapshot()
+                        val missingTracks = snap.library.filter { !it.available }
+                        var count = 0
+                        for (missing in missingTracks) {
+                            val match = LibraryQueryEngine.findRelinkCandidate(missing, candidates)
+                            if (match != null) {
+                                snap = libraryStore.relinkTrack(missing.uri, match)
+                                count++
+                            }
+                        }
+                        snap to count
+                    }
+                    librarySnapshot = updated
+                    status = if (relinkedCount > 0) {
+                        "$relinkedCount fichier(s) manquant(s) réassocié(s) automatiquement."
+                    } else {
+                        "Aucune correspondance trouvée. Utilisez LIER sur un titre précis."
+                    }
+                }.onFailure { err ->
+                    status = "Erreur réassociation : ${err.message.orEmpty()}"
+                }
+                libraryBusy = false
+            }
+        }
+    }
+
+    val exportPlaylistLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val payload = pendingExportJson
+        pendingExportJson = null
+        if (uri != null && payload != null) {
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) { onExportPlaylistJsonIo(uri, payload) }
+                    status = "Playlist exportée au format JSON léger."
+                    DiagnosticJournal.write("INFO", "Export playlist JSON réussi.")
+                }.onFailure { err ->
+                    status = "Échec export JSON : ${err.message.orEmpty()}"
+                    DiagnosticJournal.write("ERROR", "Export JSON : ${err.message}")
+                }
+            }
+        }
+    }
+
+    val importPlaylistLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                libraryBusy = true
+                status = "Importation et vérification de la playlist JSON…"
+                runCatching {
+                    val report = withContext(Dispatchers.IO) { onImportPlaylistJsonIo(uri) }
+                    librarySnapshot = report.snapshot
+                    status = buildString {
+                        append("\"${report.playlistName}\" importée (${report.totalTracks}) · ")
+                        append("${report.directlyAvailable} OK")
+                        if (report.autoRelinked > 0) append(", ${report.autoRelinked} réassocié(s)")
+                        if (report.missingCount > 0) append(", ${report.missingCount} indisponible(s) (LIER)")
+                    }
+                    DiagnosticJournal.write("INFO", "Import JSON : $status")
+                }.onFailure { err ->
+                    status = "Échec import playlist : ${err.message.orEmpty()}"
+                    DiagnosticJournal.write("ERROR", "Import JSON : ${err.message}")
+                }
+                libraryBusy = false
+            }
         }
     }
 
@@ -511,11 +703,11 @@ private fun DeckStudioScreen(
                 ),
             verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
         ) {
-            // Top Console Header (Always shows live status message!)
+            // Top Console Header (status always visible)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compact) 26.dp else 34.dp)
+                    .height(if (compact) 25.dp else 34.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(PanelSurface)
                     .border(1.dp, PanelBorder, RoundedCornerShape(8.dp))
@@ -545,15 +737,15 @@ private fun DeckStudioScreen(
                 MiniPillButton(
                     label = if (engineReady) "AUDIO OK" else "INIT AUDIO",
                     active = engineReady,
-                    accent = if (engineReady) Color(0xFF2ECC71) else DeckAAccent,
-                    height = if (compact) 20.dp else 24.dp,
+                    accent = if (engineReady) SuccessAccent else DeckAAccent,
+                    height = if (compact) 19.dp else 24.dp,
                     onClick = { scope.launch { ensureEngineReady() } }
                 )
                 MiniPillButton(
                     label = "LOGS",
                     active = false,
                     accent = DeckBAccent,
-                    height = if (compact) 20.dp else 24.dp,
+                    height = if (compact) 19.dp else 24.dp,
                     onClick = {
                         journalContent = readJournal()
                         showJournal = true
@@ -564,7 +756,7 @@ private fun DeckStudioScreen(
             // Upper Pro Console: DECK A | MIXER CENTRAL | DECK B
             Row(
                 modifier = Modifier
-                    .weight(0.58f)
+                    .weight(0.56f)
                     .fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)
             ) {
@@ -579,7 +771,7 @@ private fun DeckStudioScreen(
                     },
                     onLoad = {
                         selectingDeck = 0
-                        filePicker.launch(arrayOf("audio/*"))
+                        deckFilePicker.launch(arrayOf("audio/*"))
                     },
                     onPlay = { handleDeckPlay(0) },
                     onPause = { handleDeckPause(0) },
@@ -605,22 +797,52 @@ private fun DeckStudioScreen(
                         if (engineReady) AudioBridge.nativeSetMasterVolume(v)
                     },
                     onCrossfaderChange = { x ->
-                        mixerState = mixerState.copy(crossfader = x, autoFadeActive = false)
+                        val (gA, gB) = DjConsoleMath.evaluateFadeCurve(mixerState.fadeCurve, x)
+                        mixerState = mixerState.copy(
+                            crossfader = x,
+                            autoFadeActive = false,
+                            autoFadeProgress = 0f,
+                            appliedFadeGainA = gA,
+                            appliedFadeGainB = gB
+                        )
                         if (engineReady) AudioBridge.nativeSetCrossfader(x)
                     },
-                    onAutoFadeTo = { target ->
-                        if (engineReady) {
-                            AudioBridge.nativeTriggerAutoFade(target, 3.0f)
-                            mixerState = mixerState.copy(autoFadeActive = true)
-                            status = "Auto Fade vers Deck ${if (target < 0.5f) "A" else "B"} (3s)."
-                        } else {
-                            status = "Initialisez le moteur audio pour utiliser Auto Fade."
+                    onFadeCurveChange = { curve ->
+                        val (gA, gB) = DjConsoleMath.evaluateFadeCurve(curve, mixerState.crossfader)
+                        mixerState = mixerState.copy(fadeCurve = curve, appliedFadeGainA = gA, appliedFadeGainB = gB)
+                        if (engineReady) AudioBridge.nativeSetCrossfaderCurve(curve.nativeId)
+                        status = "Courbe de fondu : ${curve.label}."
+                    },
+                    onFadeDirectionChange = { dir ->
+                        mixerState = mixerState.copy(fadeDirection = dir)
+                    },
+                    onFadeDurationChange = { sec ->
+                        val clamped = DjConsoleMath.clampAutoFadeDuration(sec)
+                        mixerState = mixerState.copy(fadeDurationSeconds = clamped)
+                    },
+                    onStartAutoFade = {
+                        scope.launch {
+                            if (ensureEngineReady()) {
+                                val dir = mixerState.fadeDirection
+                                val dur = mixerState.fadeDurationSeconds
+                                val curve = mixerState.fadeCurve
+                                AudioBridge.nativeStartAutoFade(dir.nativeId, dur, curve.nativeId)
+                                mixerState = mixerState.copy(autoFadeActive = true, autoFadeProgress = 0f)
+                                status = "Transition ${dir.label} · ${curve.label} (${dur.roundToInt()}s)."
+                                DiagnosticJournal.write("INFO", "AutoFade START dir=${dir.label} curve=${curve.label} dur=${dur}s")
+                            }
                         }
+                    },
+                    onCancelAutoFade = {
+                        if (engineReady) AudioBridge.nativeCancelAutoFade()
+                        mixerState = mixerState.copy(autoFadeActive = false, autoFadeProgress = 0f)
+                        status = "Auto Fade annulé · contrôle manuel actif."
+                        DiagnosticJournal.write("INFO", "AutoFade CANCEL (reprise manuelle).")
                     },
                     onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
                     onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },
                     onResetEq = { handleResetEq() },
-                    modifier = Modifier.width(if (compact) 204.dp else 268.dp)
+                    modifier = Modifier.width(if (compact) 216.dp else 284.dp)
                 )
 
                 DeckPanel(
@@ -634,7 +856,7 @@ private fun DeckStudioScreen(
                     },
                     onLoad = {
                         selectingDeck = 1
-                        filePicker.launch(arrayOf("audio/*"))
+                        deckFilePicker.launch(arrayOf("audio/*"))
                     },
                     onPlay = { handleDeckPlay(1) },
                     onPause = { handleDeckPause(1) },
@@ -647,30 +869,91 @@ private fun DeckStudioScreen(
 
             // Lower Independent Dual-Pane Modular Workspace
             WorkspaceArea(
-                playlist = playlist,
+                snapshot = librarySnapshot,
+                libraryBusy = libraryBusy,
                 deckAEq = mixerState.deckAEq,
                 deckBEq = mixerState.deckBEq,
                 compact = compact,
-                onMoveTrack = { uri, direction ->
-                    val reordered = movePlaylistTrack(uri, direction)
-                    playlist.clear()
-                    playlist.addAll(reordered)
-                    reordered
+                onSelectPlaylist = { id ->
+                    librarySnapshot = libraryStore.setActivePlaylist(id)
                 },
-                onLoadTrack = { track, deckIndex ->
-                    loadAudioAsync(deckIndex, addToPlaylistUri = null) { loadPlaylistTrack(track.uri, deckIndex) }
+                onCreatePlaylist = { name ->
+                    librarySnapshot = libraryStore.createPlaylist(name)
+                    status = "Playlist \"${librarySnapshot.activePlaylist().name}\" créée."
                 },
-                onRemoveTrack = { uri ->
-                    val updated = removePlaylistTrack(uri)
-                    playlist.clear()
-                    playlist.addAll(updated)
-                    updated
+                onRenamePlaylist = { id, newName ->
+                    librarySnapshot = libraryStore.renamePlaylist(id, newName)
+                    status = "Playlist renommée en \"${librarySnapshot.activePlaylist().name}\"."
+                },
+                onDeletePlaylist = { id ->
+                    librarySnapshot = libraryStore.deletePlaylist(id)
+                    status = "Playlist supprimée (fichiers audio originaux intacts)."
+                },
+                onImportLibraryFiles = {
+                    libraryImportPicker.launch(arrayOf("audio/*"))
+                },
+                onRefreshLibrary = {
+                    scope.launch {
+                        libraryBusy = true
+                        status = "Actualisation de la Bibliothèque…"
+                        runCatching {
+                            val report = withContext(Dispatchers.IO) { onRefreshLibraryIo() }
+                            librarySnapshot = report.snapshot
+                            status = "Bibliothèque actualisée : ${report.availableTracks}/${report.totalTracks} dispo (${report.missingTracks} indisponible(s))."
+                        }.onFailure { err ->
+                            status = "Erreur actualisation : ${err.message.orEmpty()}"
+                        }
+                        libraryBusy = false
+                    }
+                },
+                onAddLibraryTrackToActivePlaylist = { track ->
+                    val pl = librarySnapshot.activePlaylist()
+                    librarySnapshot = libraryStore.addTrackToPlaylist(pl.id, track)
+                    status = "\"${track.title}\" ajouté à \"${pl.name}\"."
+                },
+                onRemoveLibraryTrack = { uri ->
+                    librarySnapshot = libraryStore.removeTrackFromLibrary(uri)
+                    status = "Référence retirée de la Bibliothèque (fichier original intact)."
+                },
+                onMovePlaylistTrack = { uri, direction ->
+                    librarySnapshot = libraryStore.moveTrackInPlaylist(librarySnapshot.activePlaylistId, uri, direction)
+                },
+                onRemovePlaylistTrack = { uri ->
+                    librarySnapshot = libraryStore.removeTrackFromPlaylist(librarySnapshot.activePlaylistId, uri)
+                    status = "Titre retiré de la Playlist (fichier original intact)."
+                },
+                onLoadTrackToDeck = { track, deckIndex ->
+                    if (!track.available) {
+                        status = "Fichier indisponible : utilisez LIER pour le réassocier."
+                    } else {
+                        loadAudioAsync(
+                            deckIndex = deckIndex,
+                            sourceUri = Uri.parse(track.uri),
+                            addToActivePlaylist = false,
+                            knownTitle = track.title
+                        )
+                    }
+                },
+                onRelinkSingleTrack = { track ->
+                    relinkTargetTrack = track
+                    relinkSinglePicker.launch(arrayOf("audio/*"))
+                },
+                onBatchRelinkMissing = {
+                    batchRelinkPicker.launch(arrayOf("audio/*"))
+                },
+                onExportActivePlaylist = {
+                    val (plName, json) = libraryStore.exportPlaylistJson(librarySnapshot.activePlaylistId)
+                    pendingExportJson = json
+                    val safeName = plName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "playlist" }
+                    exportPlaylistLauncher.launch("$safeName.bpmdsk.json")
+                },
+                onImportPlaylistJson = {
+                    importPlaylistLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                 },
                 onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
                 onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },
                 onResetEq = { handleResetEq() },
-                onStatus = { status = it },
-                modifier = Modifier.weight(0.42f)
+                modifier = Modifier.weight(0.44f)
             )
         }
     }
@@ -707,6 +990,8 @@ private fun DeckStudioScreen(
     }
 }
 
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
 @Composable
 private fun DeckPanel(
     title: String,
@@ -731,7 +1016,6 @@ private fun DeckPanel(
             .padding(horizontal = if (compact) 7.dp else 12.dp, vertical = if (compact) 5.dp else 9.dp),
         verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp)
     ) {
-        // Deck Header + Status Badge
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -766,7 +1050,6 @@ private fun DeckPanel(
             }
         }
 
-        // BPM Studio inspired dark LCD screen (track title + timers + cue indicator)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -805,7 +1088,6 @@ private fun DeckPanel(
             }
         }
 
-        // Custom Seek Bar with Cue Point tick mark
         DjHorizontalSlider(
             value = state.positionSeconds.coerceIn(0f, state.durationSeconds.coerceAtLeast(0.01f)),
             valueRange = 0f..state.durationSeconds.coerceAtLeast(0.01f),
@@ -818,7 +1100,6 @@ private fun DeckPanel(
 
         Spacer(Modifier.weight(1f))
 
-        // Row 1: LOAD | CUE | CUP
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -828,12 +1109,11 @@ private fun DeckPanel(
             DeckPadButton("CUP", accent, enabled = state.loaded && !state.loading, highlighted = false, compact = compact, onClick = onCup, modifier = Modifier.weight(1f))
         }
 
-        // Row 2: PLAY | PAUSE | STOP
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            DeckPadButton("PLAY", Color(0xFF2ECC71), enabled = state.loaded && !state.playing && !state.loading, highlighted = state.playing, compact = compact, onClick = onPlay, modifier = Modifier.weight(1f))
+            DeckPadButton("PLAY", SuccessAccent, enabled = state.loaded && !state.playing && !state.loading, highlighted = state.playing, compact = compact, onClick = onPlay, modifier = Modifier.weight(1f))
             DeckPadButton("PAUSE", accent, enabled = state.playing, highlighted = false, compact = compact, onClick = onPause, modifier = Modifier.weight(1f))
             DeckPadButton("STOP", Color(0xFFB8C5D4), enabled = state.loaded && !state.loading, highlighted = false, compact = compact, onClick = onStop, modifier = Modifier.weight(1f))
         }
@@ -862,7 +1142,7 @@ private fun DeckPadButton(
     }
     Box(
         modifier = modifier
-            .height(if (compact) 26.dp else 34.dp)
+            .height(if (compact) 25.dp else 34.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(6.dp))

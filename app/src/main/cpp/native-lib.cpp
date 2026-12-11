@@ -99,6 +99,30 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetCrossfader(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetCrossfaderCurve(
+    JNIEnv*, jobject, jint curveMode) {
+    getAudioEngine().setCrossfaderCurve(curveMode);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetCrossfaderCurve(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getCrossfaderCurve();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeStartAutoFade(
+    JNIEnv*, jobject, jint direction, jfloat durationSeconds, jint curveMode) {
+    getAudioEngine().startAutoFade(direction, durationSeconds, curveMode);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeCancelAutoFade(
+    JNIEnv*, jobject) {
+    getAudioEngine().cancelAutoFade();
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeTriggerAutoFade(
     JNIEnv*, jobject, jfloat targetValue, jfloat durationSeconds) {
     getAudioEngine().triggerAutoFade(targetValue, durationSeconds);
@@ -108,6 +132,18 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsAutoFadeActive(
     JNIEnv*, jobject) {
     return getAudioEngine().isAutoFadeActive() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetAutoFadeProgress(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getAutoFadeProgress();
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckFadeGain(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckFadeGain(deckIndex);
 }
 
 extern "C" JNIEXPORT void JNICALL
