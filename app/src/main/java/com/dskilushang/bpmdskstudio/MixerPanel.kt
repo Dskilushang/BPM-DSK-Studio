@@ -866,8 +866,8 @@ internal fun MiniPillButton(
     label: String,
     active: Boolean,
     accent: Color,
-    onClick: () -> Unit,
-    height: Dp = 18.dp
+    height: Dp = 18.dp,
+    onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
