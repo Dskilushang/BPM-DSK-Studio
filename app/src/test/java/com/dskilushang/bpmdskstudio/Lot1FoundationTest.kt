@@ -119,7 +119,7 @@ class Lot1FoundationTest {
         assertEquals("Midnight Groove", meta.title)
         assertEquals("DJ Kalu", meta.displayArtist())
         assertEquals("Luanda Sessions", meta.album)
-        assertEquals("128", meta.displayBpm())
+        assertEquals("128 BPM", meta.displayBpm())
         assertEquals("FLAC", meta.displayFormat())
         assertEquals(240.0, meta.durationSeconds!!, 1e-4)
 
