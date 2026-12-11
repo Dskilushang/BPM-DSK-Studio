@@ -185,7 +185,7 @@ class MusicLibraryStore(context: Context) {
     @Synchronized
     fun relinkTrack(oldUri: String, replacement: LibraryTrack): LibrarySnapshot {
         val snapshot = loadSnapshot()
-        val updatedLibrary = buildList {
+        val updatedLibrary = buildList<LibraryTrack> {
             var replaced = false
             for (item in snapshot.library) {
                 if (item.uri == oldUri) {
@@ -367,7 +367,7 @@ class MusicLibraryStore(context: Context) {
         val json = preferences.getString(KEY_LIBRARY_V2, "[]") ?: "[]"
         return runCatching {
             val array = JSONArray(json)
-            buildList {
+            buildList<LibraryTrack> {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
                     val uri = obj.optString("uri")
@@ -419,14 +419,14 @@ class MusicLibraryStore(context: Context) {
         val json = preferences.getString(KEY_PLAYLISTS_V2, "[]") ?: "[]"
         return runCatching {
             val array = JSONArray(json)
-            buildList {
+            buildList<PlaylistCollection> {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
                     val id = obj.optString("id")
                     val name = obj.optString("name")
                     if (id.isBlank() || name.isBlank()) continue
                     val urisArray = obj.optJSONArray("trackUris") ?: JSONArray()
-                    val uris = buildList {
+                    val uris = buildList<String> {
                         for (j in 0 until urisArray.length()) {
                             val u = urisArray.optString(j)
                             if (u.isNotBlank()) add(u)

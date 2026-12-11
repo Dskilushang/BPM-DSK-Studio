@@ -187,7 +187,7 @@ internal object PlaylistJsonCodec {
         val rawTracks = root["tracks"] as? List<*>
             ?: throw IllegalArgumentException("Champ 'tracks' manquant dans la playlist JSON.")
 
-        val tracks = buildList {
+        val tracks = buildList<LibraryTrack> {
             for (item in rawTracks) {
                 val obj = item as? Map<*, *> ?: continue
                 val uri = (obj["uri"] as? String)?.trim().orEmpty()
