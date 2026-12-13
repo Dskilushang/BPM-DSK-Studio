@@ -696,7 +696,7 @@ private fun CrossfadeQuickDock(
     onCancelAutoFade: () -> Unit
 ) {
     val metrics = LocalConsoleMetrics.current
-    val btnH = if (compact) 18.dp else 22.dp
+    val btnH = if (compact) 21.dp else 22.dp
 
     Column(
         modifier = Modifier
@@ -709,95 +709,152 @@ private fun CrossfadeQuickDock(
                 color = if (state.autoFadeActive) TempoDecksColors.SuccessAccent.copy(alpha = 0.65f) else TempoDecksColors.PanelBorder,
                 shape = RoundedCornerShape(TempoDecksRadii.Md)
             )
-            .padding(horizontal = 5.dp, vertical = if (compact) 2.dp else 3.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TempoActionButton(
-                label = "A → B",
-                accent = TempoDecksColors.DeckAAccent,
-                style = TempoButtonStyle.PILL,
-                active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.A_TO_B,
-                height = btnH,
-                horizontalPadding = 4.dp,
-                onClick = { onStartAutoFadeDirection(AutoFadeDirection.A_TO_B) },
-                modifier = Modifier
-                    .testTag("autofade_a_to_b")
-                    .weight(1f)
-            )
-            if (state.autoFadeActive) {
-                AutoFadePercentReadout(telemetry = telemetry)
-                TempoActionButton(
-                    label = "STOP",
-                    accent = TempoDecksColors.DangerAccent,
-                    style = TempoButtonStyle.PILL,
-                    active = true,
-                    height = btnH,
-                    horizontalPadding = 5.dp,
-                    onClick = onCancelAutoFade,
-                    modifier = Modifier.testTag("autofade_stop")
-                )
-            } else {
-                Text(
-                    text = "${state.fadeCurve.shortLabel}·${state.fadeDurationSeconds.roundToInt()}s",
-                    color = TempoDecksColors.TextSubtle,
-                    fontSize = metrics.microFontSp.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
-            TempoActionButton(
-                label = "B → A",
-                accent = TempoDecksColors.DeckBAccent,
-                style = TempoButtonStyle.PILL,
-                active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.B_TO_A,
-                height = btnH,
-                horizontalPadding = 4.dp,
-                onClick = { onStartAutoFadeDirection(AutoFadeDirection.B_TO_A) },
-                modifier = Modifier
-                    .testTag("autofade_b_to_a")
-                    .weight(1f)
-            )
-        }
-
         if (state.autoFadeActive) {
             AutoFadeProgressBar(telemetry = telemetry)
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(
-                text = "A",
-                color = TempoDecksColors.DeckAAccent,
-                fontSize = metrics.microFontSp.sp,
-                fontWeight = FontWeight.Black
-            )
-            TempoHorizontalSlider(
-                valueProvider = { if (state.autoFadeActive) telemetry.crossfaderLive else state.crossfader },
-                valueRange = 0f..1f,
-                accent = TempoDecksColors.DeckAAccent,
-                secondaryAccent = TempoDecksColors.DeckBAccent,
-                centerMark = 0.5f,
-                resetValue = 0.5f,
-                onValueChange = onCrossfaderChange,
-                modifier = Modifier
-                    .testTag("manual_crossfader")
-                    .weight(1f)
-                    .height(if (compact) 16.dp else metrics.sliderHeightDp.dp)
-            )
-            Text(
-                text = "B",
-                color = TempoDecksColors.DeckBAccent,
-                fontSize = metrics.microFontSp.sp,
-                fontWeight = FontWeight.Black
-            )
+        if (compact) {
+            // Single ergonomic row on Z2453: [A->B]  A[---]B  [B->A] (+ STOP when fading)
+            // Keeps direct 1-tap bidirectional Auto Fade + manual crossfader while preserving 3x3 pad height.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                TempoActionButton(
+                    label = "A→B",
+                    accent = TempoDecksColors.DeckAAccent,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.A_TO_B,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.A_TO_B) },
+                    modifier = Modifier.testTag("autofade_a_to_b")
+                )
+                if (state.autoFadeActive) {
+                    AutoFadePercentReadout(telemetry = telemetry)
+                    TempoActionButton(
+                        label = "STOP",
+                        accent = TempoDecksColors.DangerAccent,
+                        style = TempoButtonStyle.PILL,
+                        active = true,
+                        height = btnH,
+                        horizontalPadding = 4.dp,
+                        onClick = onCancelAutoFade,
+                        modifier = Modifier.testTag("autofade_stop")
+                    )
+                }
+                TempoHorizontalSlider(
+                    valueProvider = { if (state.autoFadeActive) telemetry.crossfaderLive else state.crossfader },
+                    valueRange = 0f..1f,
+                    accent = TempoDecksColors.DeckAAccent,
+                    secondaryAccent = TempoDecksColors.DeckBAccent,
+                    centerMark = 0.5f,
+                    resetValue = 0.5f,
+                    onValueChange = onCrossfaderChange,
+                    modifier = Modifier
+                        .testTag("manual_crossfader")
+                        .weight(1f)
+                        .height(btnH)
+                )
+                TempoActionButton(
+                    label = "B→A",
+                    accent = TempoDecksColors.DeckBAccent,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.B_TO_A,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.B_TO_A) },
+                    modifier = Modifier.testTag("autofade_b_to_a")
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TempoActionButton(
+                    label = "A → B",
+                    accent = TempoDecksColors.DeckAAccent,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.A_TO_B,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.A_TO_B) },
+                    modifier = Modifier
+                        .testTag("autofade_a_to_b")
+                        .weight(1f)
+                )
+                if (state.autoFadeActive) {
+                    AutoFadePercentReadout(telemetry = telemetry)
+                    TempoActionButton(
+                        label = "STOP",
+                        accent = TempoDecksColors.DangerAccent,
+                        style = TempoButtonStyle.PILL,
+                        active = true,
+                        height = btnH,
+                        horizontalPadding = 5.dp,
+                        onClick = onCancelAutoFade,
+                        modifier = Modifier.testTag("autofade_stop")
+                    )
+                } else {
+                    Text(
+                        text = "${state.fadeCurve.shortLabel}·${state.fadeDurationSeconds.roundToInt()}s",
+                        color = TempoDecksColors.TextSubtle,
+                        fontSize = metrics.microFontSp.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                TempoActionButton(
+                    label = "B → A",
+                    accent = TempoDecksColors.DeckBAccent,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.B_TO_A,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.B_TO_A) },
+                    modifier = Modifier
+                        .testTag("autofade_b_to_a")
+                        .weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "A",
+                    color = TempoDecksColors.DeckAAccent,
+                    fontSize = metrics.microFontSp.sp,
+                    fontWeight = FontWeight.Black
+                )
+                TempoHorizontalSlider(
+                    valueProvider = { if (state.autoFadeActive) telemetry.crossfaderLive else state.crossfader },
+                    valueRange = 0f..1f,
+                    accent = TempoDecksColors.DeckAAccent,
+                    secondaryAccent = TempoDecksColors.DeckBAccent,
+                    centerMark = 0.5f,
+                    resetValue = 0.5f,
+                    onValueChange = onCrossfaderChange,
+                    modifier = Modifier
+                        .testTag("manual_crossfader")
+                        .weight(1f)
+                        .height(metrics.sliderHeightDp.dp)
+                )
+                Text(
+                    text = "B",
+                    color = TempoDecksColors.DeckBAccent,
+                    fontSize = metrics.microFontSp.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
         }
     }
 }

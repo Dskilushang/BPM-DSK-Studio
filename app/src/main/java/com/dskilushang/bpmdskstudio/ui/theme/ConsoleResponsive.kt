@@ -209,12 +209,12 @@ object ConsoleResponsiveCalculator {
             },
             topBarHeightDp = topBarH,
             upperConsoleWeightOpen = when (tier) {
-                ScreenTier.COMPACT_PHONE -> 0.59f
+                ScreenTier.COMPACT_PHONE -> 0.60f
                 ScreenTier.LARGE_PHONE -> 0.58f
                 ScreenTier.TABLET -> 0.58f
             },
             lowerWorkspaceWeightOpen = when (tier) {
-                ScreenTier.COMPACT_PHONE -> 0.41f
+                ScreenTier.COMPACT_PHONE -> 0.40f
                 ScreenTier.LARGE_PHONE -> 0.42f
                 ScreenTier.TABLET -> 0.42f
             },
