@@ -396,7 +396,7 @@ private fun CompactCenterTabButton(
     val metrics = LocalConsoleMetrics.current
     Box(
         modifier = modifier
-            .height(19.dp)
+            .height(17.dp)
             .clip(RoundedCornerShape(TempoDecksRadii.Xs))
             .background(if (active) accent.copy(alpha = 0.24f) else Color.Transparent)
             .border(
@@ -696,7 +696,7 @@ private fun CrossfadeQuickDock(
     onCancelAutoFade: () -> Unit
 ) {
     val metrics = LocalConsoleMetrics.current
-    val btnH = if (compact) 19.dp else 22.dp
+    val btnH = if (compact) 18.dp else 22.dp
 
     Column(
         modifier = Modifier
@@ -709,7 +709,7 @@ private fun CrossfadeQuickDock(
                 color = if (state.autoFadeActive) TempoDecksColors.SuccessAccent.copy(alpha = 0.65f) else TempoDecksColors.PanelBorder,
                 shape = RoundedCornerShape(TempoDecksRadii.Md)
             )
-            .padding(horizontal = 5.dp, vertical = 3.dp),
+            .padding(horizontal = 5.dp, vertical = if (compact) 2.dp else 3.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(
@@ -790,7 +790,7 @@ private fun CrossfadeQuickDock(
                 modifier = Modifier
                     .testTag("manual_crossfader")
                     .weight(1f)
-                    .height(if (compact) 18.dp else metrics.sliderHeightDp.dp)
+                    .height(if (compact) 16.dp else metrics.sliderHeightDp.dp)
             )
             Text(
                 text = "B",

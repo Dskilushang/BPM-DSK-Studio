@@ -106,8 +106,8 @@ internal fun CentralSamplePlayerPanel(
         SampleTriggerMode.LOOP -> TempoDecksColors.SuccessAccent
     }
     val canPlaySelected = selected.hasAssignedSample && selected.available
-    val transportH = if (dense) 18.dp else if (compact) 21.dp else 24.dp
-    val sliderH = if (dense) 14.dp else if (compact) 16.dp else 18.dp
+    val transportH = if (dense) 17.dp else if (compact) 21.dp else 24.dp
+    val sliderH = if (dense) 13.dp else if (compact) 16.dp else 18.dp
 
     Column(
         modifier = modifier

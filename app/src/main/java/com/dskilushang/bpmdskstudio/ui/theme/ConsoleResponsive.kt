@@ -156,7 +156,7 @@ object ConsoleResponsiveCalculator {
         val deckW = ((usableW - mixerW) / 2f).coerceAtLeast(120f)
 
         val topBarH = when (tier) {
-            ScreenTier.COMPACT_PHONE -> 30f
+            ScreenTier.COMPACT_PHONE -> 28f
             ScreenTier.LARGE_PHONE -> 34f
             ScreenTier.TABLET -> 38f
         }

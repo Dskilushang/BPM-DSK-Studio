@@ -41,6 +41,20 @@ jobs:
         run: gradle --no-daemon :app:assembleDebug
       - name: Run unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
+      - name: Report unit test failures
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              root = ET.parse(path).getroot()
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      el = tc.find(tag)
+                      if el is not None:
+                          msg = (el.attrib.get("message") or el.text or "").replace("\n", " ")[:450]
+                          print(f"::error title={tc.attrib.get('classname')}.{tc.attrib.get('name')}::{msg}")
+          PY
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
