@@ -99,7 +99,7 @@ class Z2453VisualRenderTest {
         )
         return LibrarySnapshot(
             library = tracks,
-            playlists = listOf(PlaylistDefinition(id = "p1", name = "Set Principal", trackUris = tracks.map { it.uri })),
+            playlists = listOf(PlaylistCollection(id = "p1", name = "Set Principal", trackUris = tracks.map { it.uri })),
             activePlaylistId = "p1"
         )
     }
