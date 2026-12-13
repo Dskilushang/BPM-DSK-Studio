@@ -50,7 +50,136 @@ internal data class DeckTrackMetadata(
 }
 
 /**
- * Structural Deck state (low-frequency updates: load, play, pause, stop, cue).
+ * Per-deck playlist progression toggles matching BPM Studio Pro's bottom transport bar:
+ * - [autoNext] (`->`): advances to the next available track on natural end-of-track
+ * - [repeat]: repeats the current track (or wraps the playlist when [autoNext] is active)
+ * - [shuffle]: selects a random available playlist track when [autoNext] triggers
+ *
+ * All three default to OFF so manual DJ playback is never interrupted unexpectedly.
+ */
+internal data class DeckPlaybackModes(
+    val autoNext: Boolean = false,
+    val repeat: Boolean = false,
+    val shuffle: Boolean = false
+)
+
+internal enum class TrackEndActionType {
+    NONE,
+    REPEAT_CURRENT,
+    LOAD_AND_PLAY_TRACK
+}
+
+internal data class TrackEndDecision(
+    val action: TrackEndActionType = TrackEndActionType.NONE,
+    val targetTrack: LibraryTrack? = null
+)
+
+/**
+ * Pure-Kotlin state machine protecting natural end-of-track detection and playlist
+ * track stepping against:
+ * - false triggers on manual PAUSE / STOP / CUE / LOAD / SEEK
+ * - multiple triggers across 65 ms polling ticks during asynchronous track loading
+ * - unavailable or empty playlist tracks
+ */
+internal object DeckAutoAdvancePolicy {
+    const val END_OF_TRACK_MARGIN_SECONDS = 0.35f
+    const val MIN_VALID_DURATION_SECONDS = 1.0f
+    const val TRACK_PREV_RESTART_THRESHOLD_SECONDS = 2.0f
+    const val DEFAULT_SEARCH_STEP_SECONDS = 5.0f
+
+    fun isNaturalTrackEnd(
+        wasPlaying: Boolean,
+        nowPlaying: Boolean,
+        userStoppedOrPaused: Boolean,
+        alreadyConsumedForGeneration: Boolean,
+        loaded: Boolean,
+        loading: Boolean,
+        positionSeconds: Float,
+        durationSeconds: Float
+    ): Boolean {
+        if (!wasPlaying || nowPlaying) return false
+        if (userStoppedOrPaused || alreadyConsumedForGeneration) return false
+        if (!loaded || loading) return false
+        if (!durationSeconds.isFinite() || durationSeconds < MIN_VALID_DURATION_SECONDS) return false
+        if (!positionSeconds.isFinite()) return false
+        return positionSeconds >= (durationSeconds - END_OF_TRACK_MARGIN_SECONDS)
+    }
+
+    fun resolveTrackEndAction(
+        modes: DeckPlaybackModes,
+        currentTrackUri: String?,
+        playlistTracks: List<LibraryTrack>,
+        randomIndexProvider: (Int) -> Int = { size -> kotlin.random.Random.nextInt(size) }
+    ): TrackEndDecision {
+        if (modes.repeat && !modes.autoNext) {
+            return TrackEndDecision(TrackEndActionType.REPEAT_CURRENT)
+        }
+        if (!modes.autoNext) {
+            return TrackEndDecision(TrackEndActionType.NONE)
+        }
+        val available = playlistTracks.filter { it.available }
+        if (available.isEmpty()) {
+            return TrackEndDecision(TrackEndActionType.NONE)
+        }
+        if (modes.shuffle) {
+            val pool = if (available.size >= 2 && currentTrackUri != null) {
+                available.filter { it.uri != currentTrackUri }.ifEmpty { available }
+            } else {
+                available
+            }
+            val idx = randomIndexProvider(pool.size).coerceIn(0, pool.lastIndex)
+            return TrackEndDecision(TrackEndActionType.LOAD_AND_PLAY_TRACK, pool[idx])
+        }
+        val currentIdx = currentTrackUri?.let { uri -> available.indexOfFirst { it.uri == uri } } ?: -1
+        val nextIdx = currentIdx + 1
+        return when {
+            nextIdx in available.indices ->
+                TrackEndDecision(TrackEndActionType.LOAD_AND_PLAY_TRACK, available[nextIdx])
+            modes.repeat ->
+                TrackEndDecision(TrackEndActionType.LOAD_AND_PLAY_TRACK, available.first())
+            else ->
+                TrackEndDecision(TrackEndActionType.NONE)
+        }
+    }
+
+    /**
+     * Resolves adjacent track for BPM Studio Pro TRACK Prev (|<) / Next (>|) buttons.
+     * Caller checks [shouldRestartCurrentOnPrev] first so tapping |< after 2.0s restarts at 00:00.
+     */
+    fun shouldRestartCurrentOnPrev(loaded: Boolean, currentPositionSeconds: Float): Boolean =
+        loaded && currentPositionSeconds.isFinite() && currentPositionSeconds >= TRACK_PREV_RESTART_THRESHOLD_SECONDS
+
+    fun resolveTrackStep(
+        step: Int,
+        currentTrackUri: String?,
+        playlistTracks: List<LibraryTrack>
+    ): LibraryTrack? {
+        val available = playlistTracks.filter { it.available }
+        if (available.isEmpty()) return null
+        val currentIdx = currentTrackUri?.let { uri -> available.indexOfFirst { it.uri == uri } } ?: -1
+        return if (step < 0) {
+            if (currentIdx > 0) available[currentIdx - 1] else available.last()
+        } else {
+            if (currentIdx in 0 until available.lastIndex) available[currentIdx + 1] else available.first()
+        }
+    }
+
+    fun computeSearchPosition(
+        currentPositionSeconds: Float,
+        durationSeconds: Float,
+        deltaSeconds: Float
+    ): Float {
+        if (!durationSeconds.isFinite() || durationSeconds <= 0f) return 0f
+        val safePos = if (currentPositionSeconds.isFinite()) currentPositionSeconds else 0f
+        return (safePos + deltaSeconds).coerceIn(0f, durationSeconds)
+    }
+
+    fun formatTrackIndex(trackNumber: Int?): String =
+        if (trackNumber != null && trackNumber > 0) String.format(Locale.US, "%02d", trackNumber) else "--"
+}
+
+/**
+ * Structural Deck state (low-frequency updates: load, play, pause, stop, cue, modes).
  * Playback playhead position lives in [StudioTelemetryState] so the 65 ms audio loop
  * does not trigger full-screen Compose recompositions.
  */
@@ -60,7 +189,10 @@ internal data class DeckUiState(
     val loading: Boolean = false,
     val playing: Boolean = false,
     val durationSeconds: Float = 0f,
-    val cueSeconds: Float = 0f
+    val cueSeconds: Float = 0f,
+    val trackNumber: Int? = null,
+    val modes: DeckPlaybackModes = DeckPlaybackModes(),
+    val loadGenerationId: Long = 0L
 ) {
     /** Backward-compatible title accessor for existing Deck UI consumers. */
     val fileName: String get() = metadata.title

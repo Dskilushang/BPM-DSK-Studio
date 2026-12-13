@@ -60,7 +60,6 @@ import java.util.Locale
 internal enum class WorkspaceModule(val label: String, val description: String, val ready: Boolean) {
     PLAYLIST("PLAYLIST", "Gestion multi-playlists, recherche, tri manuel et import/export JSON.", true),
     LIBRARY("BIBLIOTHÈQUE", "Catalogue audio, recherche titre/artiste/album, tri et réassociation.", true),
-    SAMPLES("SAMPLE PLAYER", "9 pads audio indépendants (One Shot / Hold / Loop) mixés dans le Master.", true),
     EQ_FX("EQ / FX", "Égalisation 3 bandes (HI / MID / LOW) et gain des Decks A & B.", true),
     LOOP("LOOP SAMPLER", "Création et déclenchement de boucles rythmiques.", false),
     SAMPLE_EDITOR("SAMPLE EDITOR", "Découpe, ajustement et préparation des échantillons.", false),
@@ -101,7 +100,6 @@ internal object WorkspaceMetadataFormatter {
 private fun WorkspaceModule.accentColor(): Color = when (this) {
     WorkspaceModule.PLAYLIST -> TempoDecksColors.DeckAAccent
     WorkspaceModule.LIBRARY -> TempoDecksColors.DeckBAccent
-    WorkspaceModule.SAMPLES -> TempoDecksColors.SuccessAccent
     WorkspaceModule.EQ_FX -> TempoDecksColors.TextPrimary
     else -> TempoDecksColors.DeckAAccent
 }
@@ -109,7 +107,6 @@ private fun WorkspaceModule.accentColor(): Color = when (this) {
 private fun WorkspaceModule.iconVector(): ImageVector = when (this) {
     WorkspaceModule.PLAYLIST -> TempoDecksIcons.Playlist
     WorkspaceModule.LIBRARY -> TempoDecksIcons.Library
-    WorkspaceModule.SAMPLES -> TempoDecksIcons.SampleGrid
     WorkspaceModule.EQ_FX -> TempoDecksIcons.Equalizer
     else -> TempoDecksIcons.LayoutSplit
 }
@@ -122,7 +119,6 @@ internal fun WorkspaceArea(
     onRightModuleChange: (WorkspaceModule?) -> Unit,
     snapshot: LibrarySnapshot,
     libraryBusy: Boolean,
-    samplePads: List<SamplePadConfig>,
     deckAEq: DeckEqState,
     deckBEq: DeckEqState,
     compact: Boolean,
@@ -141,14 +137,6 @@ internal fun WorkspaceArea(
     onBatchRelinkMissing: () -> Unit,
     onExportActivePlaylist: () -> Unit,
     onImportPlaylistJson: () -> Unit,
-    onLoadSamplePad: (Int) -> Unit,
-    onTriggerSamplePad: (Int) -> Unit,
-    onReleaseSamplePad: (Int) -> Unit,
-    onStopSamplePad: (Int) -> Unit,
-    onStopAllSamplePads: () -> Unit,
-    onSamplePadVolumeChange: (Int, Float) -> Unit,
-    onSamplePadModeChange: (Int, SampleTriggerMode) -> Unit,
-    onClearSamplePad: (Int) -> Unit,
     onDeckGainChange: (Int, Float) -> Unit,
     onDeckEqChange: (Int, Int, Float) -> Unit,
     onResetEq: () -> Unit,
@@ -159,7 +147,7 @@ internal fun WorkspaceArea(
     fun reopenSecondPane(current: WorkspaceModule): WorkspaceModule =
         when (current) {
             WorkspaceModule.PLAYLIST -> WorkspaceModule.LIBRARY
-            WorkspaceModule.LIBRARY -> WorkspaceModule.SAMPLES
+            WorkspaceModule.LIBRARY -> WorkspaceModule.EQ_FX
             else -> WorkspaceModule.PLAYLIST
         }
 
@@ -174,7 +162,6 @@ internal fun WorkspaceArea(
                 canSplit = rightModule == null,
                 snapshot = snapshot,
                 libraryBusy = libraryBusy,
-                samplePads = samplePads,
                 deckAEq = deckAEq,
                 deckBEq = deckBEq,
                 onSelect = { onLeftModuleChange(it) },
@@ -195,14 +182,6 @@ internal fun WorkspaceArea(
                 onBatchRelinkMissing = onBatchRelinkMissing,
                 onExportActivePlaylist = onExportActivePlaylist,
                 onImportPlaylistJson = onImportPlaylistJson,
-                onLoadSamplePad = onLoadSamplePad,
-                onTriggerSamplePad = onTriggerSamplePad,
-                onReleaseSamplePad = onReleaseSamplePad,
-                onStopSamplePad = onStopSamplePad,
-                onStopAllSamplePads = onStopAllSamplePads,
-                onSamplePadVolumeChange = onSamplePadVolumeChange,
-                onSamplePadModeChange = onSamplePadModeChange,
-                onClearSamplePad = onClearSamplePad,
                 onDeckGainChange = onDeckGainChange,
                 onDeckEqChange = onDeckEqChange,
                 onResetEq = onResetEq,
@@ -218,7 +197,6 @@ internal fun WorkspaceArea(
                 canSplit = leftModule == null,
                 snapshot = snapshot,
                 libraryBusy = libraryBusy,
-                samplePads = samplePads,
                 deckAEq = deckAEq,
                 deckBEq = deckBEq,
                 onSelect = { onRightModuleChange(it) },
@@ -239,14 +217,6 @@ internal fun WorkspaceArea(
                 onBatchRelinkMissing = onBatchRelinkMissing,
                 onExportActivePlaylist = onExportActivePlaylist,
                 onImportPlaylistJson = onImportPlaylistJson,
-                onLoadSamplePad = onLoadSamplePad,
-                onTriggerSamplePad = onTriggerSamplePad,
-                onReleaseSamplePad = onReleaseSamplePad,
-                onStopSamplePad = onStopSamplePad,
-                onStopAllSamplePads = onStopAllSamplePads,
-                onSamplePadVolumeChange = onSamplePadVolumeChange,
-                onSamplePadModeChange = onSamplePadModeChange,
-                onClearSamplePad = onClearSamplePad,
                 onDeckGainChange = onDeckGainChange,
                 onDeckEqChange = onDeckEqChange,
                 onResetEq = onResetEq,
@@ -256,7 +226,7 @@ internal fun WorkspaceArea(
             )
         }
         if (leftModule == null && rightModule == null) {
-            // Compact single-row collapsed dock bar returning vertical space to Decks & Mixer
+            // Compact single-row collapsed dock bar returning vertical space to Decks & Central Console
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -293,18 +263,6 @@ internal fun WorkspaceArea(
                         }
                     )
                     TempoActionButton(
-                        label = if (compact) "9 PADS" else "SAMPLE PLAYER 9 PADS",
-                        accent = TempoDecksColors.SuccessAccent,
-                        style = TempoButtonStyle.PILL,
-                        icon = TempoDecksIcons.SampleGrid,
-                        active = true,
-                        height = dockBtnH,
-                        onClick = {
-                            onLeftModuleChange(WorkspaceModule.PLAYLIST)
-                            onRightModuleChange(WorkspaceModule.SAMPLES)
-                        }
-                    )
-                    TempoActionButton(
                         label = "EQ / FX",
                         accent = TempoDecksColors.DeckBAccent,
                         style = TempoButtonStyle.PILL,
@@ -327,7 +285,6 @@ private fun WorkspacePane(
     canSplit: Boolean,
     snapshot: LibrarySnapshot,
     libraryBusy: Boolean,
-    samplePads: List<SamplePadConfig>,
     deckAEq: DeckEqState,
     deckBEq: DeckEqState,
     onSelect: (WorkspaceModule) -> Unit,
@@ -348,14 +305,6 @@ private fun WorkspacePane(
     onBatchRelinkMissing: () -> Unit,
     onExportActivePlaylist: () -> Unit,
     onImportPlaylistJson: () -> Unit,
-    onLoadSamplePad: (Int) -> Unit,
-    onTriggerSamplePad: (Int) -> Unit,
-    onReleaseSamplePad: (Int) -> Unit,
-    onStopSamplePad: (Int) -> Unit,
-    onStopAllSamplePads: () -> Unit,
-    onSamplePadVolumeChange: (Int, Float) -> Unit,
-    onSamplePadModeChange: (Int, SampleTriggerMode) -> Unit,
-    onClearSamplePad: (Int) -> Unit,
     onDeckGainChange: (Int, Float) -> Unit,
     onDeckEqChange: (Int, Int, Float) -> Unit,
     onResetEq: () -> Unit,
@@ -365,14 +314,12 @@ private fun WorkspacePane(
     var menuExpanded by remember { mutableStateOf(false) }
     val activePlaylist = snapshot.activePlaylist()
     val activeTracks = snapshot.tracksForPlaylist(activePlaylist.id)
-    val activeSampleCount = samplePads.count { it.playing }
     val moduleAccent = module.accentColor()
     val hdrBtnH = if (compact) 22.dp else 26.dp
 
     val countBadgeText = when (module) {
         WorkspaceModule.PLAYLIST -> "${activeTracks.size}"
         WorkspaceModule.LIBRARY -> "${snapshot.library.size}"
-        WorkspaceModule.SAMPLES -> if (activeSampleCount > 0) "$activeSampleCount ▶" else "${samplePads.count { it.hasAssignedSample }}/9"
         else -> ""
     }
 
@@ -433,17 +380,9 @@ private fun WorkspacePane(
                         if (countBadgeText.isNotEmpty()) {
                             Text(
                                 text = "($countBadgeText)",
-                                color = if (module == WorkspaceModule.SAMPLES && activeSampleCount > 0) {
-                                    TempoDecksColors.SuccessAccent
-                                } else {
-                                    TempoDecksColors.TextSubtle
-                                },
+                                color = TempoDecksColors.TextSubtle,
                                 fontSize = metrics.microFontSp.sp,
-                                fontWeight = if (module == WorkspaceModule.SAMPLES && activeSampleCount > 0) {
-                                    FontWeight.Bold
-                                } else {
-                                    FontWeight.Normal
-                                },
+                                fontWeight = FontWeight.Normal,
                                 maxLines = 1
                             )
                         }
@@ -498,18 +437,6 @@ private fun WorkspacePane(
                     horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Xs),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (module == WorkspaceModule.SAMPLES) {
-                        TempoActionButton(
-                            label = if (activeSampleCount > 0) "STOP ($activeSampleCount)" else "STOP ALL",
-                            accent = TempoDecksColors.DangerAccent,
-                            style = TempoButtonStyle.PILL,
-                            icon = TempoDecksIcons.Stop,
-                            active = activeSampleCount > 0,
-                            height = hdrBtnH,
-                            horizontalPadding = 6.dp,
-                            onClick = onStopAllSamplePads
-                        )
-                    }
                     if (module == WorkspaceModule.EQ_FX) {
                         TempoActionButton(
                             label = "0dB",
@@ -573,17 +500,6 @@ private fun WorkspacePane(
                         onBatchRelink = onBatchRelinkMissing,
                         onExportPlaylist = onExportActivePlaylist,
                         onImportPlaylist = onImportPlaylistJson
-                    )
-                    WorkspaceModule.SAMPLES -> SamplePlayerWorkspaceContent(
-                        pads = samplePads,
-                        compact = compact,
-                        onLoadPad = onLoadSamplePad,
-                        onTriggerPad = onTriggerSamplePad,
-                        onReleasePad = onReleaseSamplePad,
-                        onStopPad = onStopSamplePad,
-                        onVolumeChange = onSamplePadVolumeChange,
-                        onModeChange = onSamplePadModeChange,
-                        onClearPad = onClearSamplePad
                     )
                     WorkspaceModule.EQ_FX -> Column(
                         modifier = Modifier

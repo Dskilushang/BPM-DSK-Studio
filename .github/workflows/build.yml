@@ -47,3 +47,9 @@ jobs:
           name: BPM-DSK-Studio-Pro-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Upload Compose visual renders (Z2453 & Tablet)
+        uses: actions/upload-artifact@v4
+        with:
+          name: BPM-DSK-Studio-Pro-renders
+          path: app/build/outputs/visual-renders/*.png
+          if-no-files-found: error

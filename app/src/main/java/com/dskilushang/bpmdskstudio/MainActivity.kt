@@ -280,6 +280,8 @@ private fun DeckStudioScreen(
     var deckB by remember { mutableStateOf(DeckUiState()) }
     var mixerState by remember { mutableStateOf(MixerConsoleState()) }
     val telemetry = remember { StudioTelemetryState() }
+    val deckUserStopped = remember { booleanArrayOf(true, true) }
+    val consumedEndGeneration = remember { longArrayOf(-1L, -1L) }
 
     var librarySnapshot by remember { mutableStateOf(libraryStore.loadSnapshot()) }
     var libraryBusy by remember { mutableStateOf(false) }
@@ -552,8 +554,10 @@ private fun DeckStudioScreen(
         sourceUri: Uri,
         addToActivePlaylist: Boolean,
         knownTitle: String? = null,
-        knownTrack: LibraryTrack? = null
+        knownTrack: LibraryTrack? = null,
+        autoPlayOnLoaded: Boolean = false
     ) {
+        deckUserStopped[deckIndex] = true
         scope.launch {
             updateDeckState(deckIndex) { it.copy(loading = true) }
             status = "Chargement Deck ${if (deckIndex == 0) "A" else "B"}…"
@@ -600,7 +604,14 @@ private fun DeckStudioScreen(
                     Quadruple(copiedPath, metadata, len, snap)
                 }
                 librarySnapshot = updatedSnapshot
+                val playlistTracks = updatedSnapshot.tracksForPlaylist(updatedSnapshot.activePlaylistId)
+                val resolvedTrackNumber = trackMetadata.uri?.let { uri ->
+                    playlistTracks.indexOfFirst { it.uri == uri }.takeIf { it >= 0 }?.plus(1)
+                }
                 telemetry.setPositionForDeck(deckIndex, 0f)
+                val previousDeck = if (deckIndex == 0) deckA else deckB
+                val nextGeneration = previousDeck.loadGenerationId + 1L
+                consumedEndGeneration[deckIndex] = -1L
                 updateDeckState(deckIndex) {
                     DeckUiState(
                         metadata = trackMetadata,
@@ -608,11 +619,27 @@ private fun DeckStudioScreen(
                         loading = false,
                         playing = false,
                         durationSeconds = duration,
-                        cueSeconds = 0f
+                        cueSeconds = 0f,
+                        trackNumber = resolvedTrackNumber,
+                        modes = it.modes,
+                        loadGenerationId = nextGeneration
                     )
                 }
-                onStopPlaybackServiceIfIdle()
-                status = "\"${trackMetadata.title}\" prêt dans Deck ${if (deckIndex == 0) "A" else "B"}."
+                if (autoPlayOnLoaded) {
+                    val playErr = AudioBridge.nativePlayDeck(deckIndex)
+                    if (playErr.isBlank()) {
+                        deckUserStopped[deckIndex] = false
+                        updateDeckState(deckIndex) { it.copy(playing = true) }
+                        onStartPlaybackService(deckIndex, trackMetadata.title)
+                        status = "Deck ${if (deckIndex == 0) "A" else "B"} · lecture \"${trackMetadata.title}\"."
+                    } else {
+                        onStopPlaybackServiceIfIdle()
+                        status = "Deck ${if (deckIndex == 0) "A" else "B"} : $playErr"
+                    }
+                } else {
+                    onStopPlaybackServiceIfIdle()
+                    status = "\"${trackMetadata.title}\" prêt dans Deck ${if (deckIndex == 0) "A" else "B"}."
+                }
                 DiagnosticJournal.write("INFO", "Deck $deckIndex chargé ($path).")
             }.onFailure { err ->
                 updateDeckState(deckIndex) { it.copy(loading = false) }
@@ -635,6 +662,8 @@ private fun DeckStudioScreen(
     LaunchedEffect(engineReady) {
         var wasAnyPlaying = false
         var wasFading = false
+        var wasDeckAPlaying = false
+        var wasDeckBPlaying = false
         while (engineReady) {
             val running = AudioBridge.isSubsystemInitialized() && AudioBridge.nativeIsAudioRunning()
             if (!running) {
@@ -645,24 +674,90 @@ private fun DeckStudioScreen(
             val bPlaying = AudioBridge.nativeIsDeckPlaying(1)
             val fading = AudioBridge.nativeIsAutoFadeActive()
 
+            var posA = telemetry.deckAPositionSeconds
+            var durA = deckA.durationSeconds
             if (deckA.loaded) {
-                val posA = AudioBridge.nativeGetDeckPositionSeconds(0).toFloat().coerceAtLeast(0f)
-                val durA = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
+                posA = AudioBridge.nativeGetDeckPositionSeconds(0).toFloat().coerceAtLeast(0f)
+                durA = AudioBridge.nativeGetDeckDurationSeconds(0).toFloat().coerceAtLeast(0f)
                 val cueA = AudioBridge.nativeGetDeckCueSeconds(0).toFloat().coerceAtLeast(0f)
                 telemetry.setPositionForDeck(0, posA)
                 if (TelemetryPolicy.shouldUpdateDeckStructural(deckA, aPlaying, durA, cueA)) {
                     deckA = deckA.copy(playing = aPlaying, durationSeconds = durA, cueSeconds = cueA)
                 }
             }
+            var posB = telemetry.deckBPositionSeconds
+            var durB = deckB.durationSeconds
             if (deckB.loaded) {
-                val posB = AudioBridge.nativeGetDeckPositionSeconds(1).toFloat().coerceAtLeast(0f)
-                val durB = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
+                posB = AudioBridge.nativeGetDeckPositionSeconds(1).toFloat().coerceAtLeast(0f)
+                durB = AudioBridge.nativeGetDeckDurationSeconds(1).toFloat().coerceAtLeast(0f)
                 val cueB = AudioBridge.nativeGetDeckCueSeconds(1).toFloat().coerceAtLeast(0f)
                 telemetry.setPositionForDeck(1, posB)
                 if (TelemetryPolicy.shouldUpdateDeckStructural(deckB, bPlaying, durB, cueB)) {
                     deckB = deckB.copy(playing = bPlaying, durationSeconds = durB, cueSeconds = cueB)
                 }
             }
+
+            // Guarded natural end-of-track handling for Auto-Next (->), Repeat, and Shuffle
+            val activePlaylistTracks = librarySnapshot.tracksForPlaylist(librarySnapshot.activePlaylistId)
+            for (deckIdx in 0..1) {
+                val deckState = if (deckIdx == 0) deckA else deckB
+                val wasPlaying = if (deckIdx == 0) wasDeckAPlaying else wasDeckBPlaying
+                val nowPlaying = if (deckIdx == 0) aPlaying else bPlaying
+                val pos = if (deckIdx == 0) posA else posB
+                val dur = if (deckIdx == 0) durA else durB
+                if (DeckAutoAdvancePolicy.isNaturalTrackEnd(
+                        wasPlaying = wasPlaying,
+                        nowPlaying = nowPlaying,
+                        userStoppedOrPaused = deckUserStopped[deckIdx],
+                        alreadyConsumedForGeneration = consumedEndGeneration[deckIdx] == deckState.loadGenerationId,
+                        loaded = deckState.loaded,
+                        loading = deckState.loading,
+                        positionSeconds = pos,
+                        durationSeconds = dur
+                    )
+                ) {
+                    consumedEndGeneration[deckIdx] = deckState.loadGenerationId
+                    val decision = DeckAutoAdvancePolicy.resolveTrackEndAction(
+                        modes = deckState.modes,
+                        currentTrackUri = deckState.metadata.uri,
+                        playlistTracks = activePlaylistTracks
+                    )
+                    when (decision.action) {
+                        TrackEndActionType.REPEAT_CURRENT -> {
+                            AudioBridge.nativeSeekDeck(deckIdx, 0.0)
+                            telemetry.setPositionForDeck(deckIdx, 0f)
+                            val err = AudioBridge.nativePlayDeck(deckIdx)
+                            if (err.isBlank()) {
+                                deckUserStopped[deckIdx] = false
+                                consumedEndGeneration[deckIdx] = -1L
+                                updateDeckState(deckIdx) { it.copy(playing = true) }
+                                onStartPlaybackService(deckIdx, deckState.fileName)
+                                DiagnosticJournal.write("INFO", "Deck ${if (deckIdx == 0) "A" else "B"} · Repeat relancé.")
+                            }
+                        }
+                        TrackEndActionType.LOAD_AND_PLAY_TRACK -> {
+                            val nextTrack = decision.targetTrack
+                            if (nextTrack != null) {
+                                DiagnosticJournal.write(
+                                    "INFO",
+                                    "Deck ${if (deckIdx == 0) "A" else "B"} · Auto-Next -> ${nextTrack.title}"
+                                )
+                                loadAudioAsync(
+                                    deckIndex = deckIdx,
+                                    sourceUri = Uri.parse(nextTrack.uri),
+                                    addToActivePlaylist = false,
+                                    knownTitle = nextTrack.title,
+                                    knownTrack = nextTrack,
+                                    autoPlayOnLoaded = true
+                                )
+                            }
+                        }
+                        TrackEndActionType.NONE -> Unit
+                    }
+                }
+            }
+            wasDeckAPlaying = aPlaying
+            wasDeckBPlaying = bPlaying
 
             val syncCrossfader = fading || wasFading
             val liveCrossfader = if (syncCrossfader) AudioBridge.nativeGetCrossfader() else mixerState.crossfader
@@ -869,6 +964,8 @@ private fun DeckStudioScreen(
         val label = if (deckIndex == 0) "A" else "B"
         DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "PLAY Deck $label : ${error.ifBlank { "OK" }}")
         if (error.isBlank()) {
+            deckUserStopped[deckIndex] = false
+            consumedEndGeneration[deckIndex] = -1L
             val currentPos = AudioBridge.nativeGetDeckPositionSeconds(deckIndex).toFloat().coerceAtLeast(0f)
             telemetry.setPositionForDeck(deckIndex, currentPos)
             updateDeckState(deckIndex) { it.copy(playing = true) }
@@ -881,6 +978,7 @@ private fun DeckStudioScreen(
     }
 
     fun handleDeckPause(deckIndex: Int) {
+        deckUserStopped[deckIndex] = true
         AudioBridge.nativePauseDeck(deckIndex)
         val label = if (deckIndex == 0) "A" else "B"
         DiagnosticJournal.write("INFO", "PAUSE Deck $label.")
@@ -890,6 +988,7 @@ private fun DeckStudioScreen(
     }
 
     fun handleDeckStop(deckIndex: Int) {
+        deckUserStopped[deckIndex] = true
         AudioBridge.nativeStopDeck(deckIndex)
         val label = if (deckIndex == 0) "A" else "B"
         DiagnosticJournal.write("INFO", "STOP Deck $label.")
@@ -900,6 +999,7 @@ private fun DeckStudioScreen(
     }
 
     fun handleDeckCue(deckIndex: Int) {
+        deckUserStopped[deckIndex] = true
         val cuePos = AudioBridge.nativeCueDeck(deckIndex).toFloat().coerceAtLeast(0f)
         val playing = AudioBridge.nativeIsDeckPlaying(deckIndex)
         val label = if (deckIndex == 0) "A" else "B"
@@ -921,6 +1021,8 @@ private fun DeckStudioScreen(
         val label = if (deckIndex == 0) "A" else "B"
         DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "CUP Deck $label : ${error.ifBlank { "OK" }}")
         if (error.isBlank()) {
+            deckUserStopped[deckIndex] = false
+            consumedEndGeneration[deckIndex] = -1L
             val cuePos = AudioBridge.nativeGetDeckCueSeconds(deckIndex).toFloat().coerceAtLeast(0f)
             telemetry.setPositionForDeck(deckIndex, cuePos)
             updateDeckState(deckIndex) { it.copy(playing = true) }
@@ -929,6 +1031,68 @@ private fun DeckStudioScreen(
             status = "Deck $label · CUP depuis ${DjConsoleMath.formatDeckTime(cuePos)}."
         } else {
             status = "Deck $label : $error"
+        }
+    }
+
+    fun handleDeckSeek(deckIndex: Int, targetSeconds: Float) {
+        val deck = if (deckIndex == 0) deckA else deckB
+        val clamped = targetSeconds.coerceIn(0f, deck.durationSeconds.coerceAtLeast(0f))
+        if (deck.durationSeconds > 1f && clamped >= deck.durationSeconds - 0.5f) {
+            deckUserStopped[deckIndex] = true
+        }
+        if (engineReady) AudioBridge.nativeSeekDeck(deckIndex, clamped.toDouble())
+        telemetry.setPositionForDeck(deckIndex, clamped)
+    }
+
+    fun handleDeckSearch(deckIndex: Int, deltaSeconds: Float) {
+        val deck = if (deckIndex == 0) deckA else deckB
+        if (!deck.loaded || deck.durationSeconds <= 0f) return
+        val nextPos = DeckAutoAdvancePolicy.computeSearchPosition(
+            currentPositionSeconds = telemetry.positionForDeck(deckIndex),
+            durationSeconds = deck.durationSeconds,
+            deltaSeconds = deltaSeconds
+        )
+        handleDeckSeek(deckIndex, nextPos)
+    }
+
+    fun handleDeckTrackStep(deckIndex: Int, step: Int) {
+        val deck = if (deckIndex == 0) deckA else deckB
+        val currentPos = telemetry.positionForDeck(deckIndex)
+        if (step < 0 && DeckAutoAdvancePolicy.shouldRestartCurrentOnPrev(deck.loaded, currentPos)) {
+            handleDeckSeek(deckIndex, 0f)
+            status = "Deck ${if (deckIndex == 0) "A" else "B"} · retour début piste (00:00)."
+            return
+        }
+        val activeTracks = librarySnapshot.tracksForPlaylist(librarySnapshot.activePlaylistId)
+        val target = DeckAutoAdvancePolicy.resolveTrackStep(step, deck.metadata.uri, activeTracks)
+        if (target == null) {
+            status = "Playlist active vide ou sans piste disponible."
+            return
+        }
+        loadAudioAsync(
+            deckIndex = deckIndex,
+            sourceUri = Uri.parse(target.uri),
+            addToActivePlaylist = false,
+            knownTitle = target.title,
+            knownTrack = target,
+            autoPlayOnLoaded = deck.playing
+        )
+    }
+
+    fun handleStartAutoFadeDirection(direction: AutoFadeDirection) {
+        scope.launch {
+            if (ensureEngineReady()) {
+                val dur = mixerState.fadeDurationSeconds
+                val curve = mixerState.fadeCurve
+                AudioBridge.nativeStartAutoFade(direction.nativeId, dur, curve.nativeId)
+                telemetry.autoFadeProgress = 0f
+                mixerState = mixerState.copy(
+                    fadeDirection = direction,
+                    autoFadeActive = true
+                )
+                status = "Transition ${direction.label} · ${curve.label} (${dur.roundToInt()}s)."
+                DiagnosticJournal.write("INFO", "AutoFade START dir=${direction.label} curve=${curve.label} dur=${dur}s")
+            }
         }
     }
 
@@ -1030,10 +1194,10 @@ private fun DeckStudioScreen(
                 Box {
                     TempoActionButton(
                         label = "MÉDIA",
-                        accent = TempoDecksColors.SuccessAccent,
+                        accent = TempoDecksColors.DeckAAccent,
                         style = TempoButtonStyle.PILL,
-                        icon = TempoDecksIcons.SampleGrid,
-                        active = leftModule == WorkspaceModule.SAMPLES || rightModule == WorkspaceModule.SAMPLES,
+                        icon = TempoDecksIcons.Playlist,
+                        active = leftModule != null || rightModule != null,
                         height = topBtnHeight,
                         horizontalPadding = if (compact) 6.dp else 8.dp,
                         onClick = { mediaMenuOpen = true }
@@ -1044,16 +1208,8 @@ private fun DeckStudioScreen(
                         modifier = Modifier.background(TempoDecksColors.PanelElevated)
                     ) {
                         DropdownMenuItem(
-                            leadingIcon = { Icon(TempoDecksIcons.SampleGrid, contentDescription = null, tint = TempoDecksColors.SuccessAccent, modifier = Modifier.size(16.dp)) },
-                            text = { Text("Sample Player (9 Pads)", color = TempoDecksColors.SuccessAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
-                            onClick = {
-                                openModuleInWorkspace(WorkspaceModule.SAMPLES)
-                                mediaMenuOpen = false
-                            }
-                        )
-                        DropdownMenuItem(
                             leadingIcon = { Icon(TempoDecksIcons.Playlist, contentDescription = null, tint = TempoDecksColors.DeckAAccent, modifier = Modifier.size(16.dp)) },
-                            text = { Text("Playlist (Multi-Playlists)", color = TempoDecksColors.DeckAAccent, fontSize = 12.sp) },
+                            text = { Text("Playlist (Multi-Playlists)", color = TempoDecksColors.DeckAAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
                             onClick = {
                                 openModuleInWorkspace(WorkspaceModule.PLAYLIST)
                                 mediaMenuOpen = false
@@ -1102,26 +1258,10 @@ private fun DeckStudioScreen(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Playlist + Sample Player (9 Pads)", color = TempoDecksColors.SuccessAccent, fontSize = 12.sp) },
+                            text = { Text("Playlist + EQ / FX", color = TempoDecksColors.DeckBAccent, fontSize = 12.sp) },
                             onClick = {
                                 leftModule = WorkspaceModule.PLAYLIST
-                                rightModule = WorkspaceModule.SAMPLES
-                                windowMenuOpen = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Bibliothèque + Sample Player (9 Pads)", color = TempoDecksColors.DeckBAccent, fontSize = 12.sp) },
-                            onClick = {
-                                leftModule = WorkspaceModule.LIBRARY
-                                rightModule = WorkspaceModule.SAMPLES
-                                windowMenuOpen = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Sample Player (pleine largeur)", color = TempoDecksColors.TextPrimary, fontSize = 12.sp) },
-                            onClick = {
-                                leftModule = WorkspaceModule.SAMPLES
-                                rightModule = null
+                                rightModule = WorkspaceModule.EQ_FX
                                 windowMenuOpen = false
                             }
                         )
@@ -1142,7 +1282,7 @@ private fun DeckStudioScreen(
                             )
                         }
                         DropdownMenuItem(
-                            text = { Text("Masquer les panneaux inférieurs", color = TempoDecksColors.DangerAccent, fontSize = 12.sp) },
+                            text = { Text("Console pleine hauteur (replier le bas)", color = TempoDecksColors.SuccessAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
                             onClick = {
                                 leftModule = null
                                 rightModule = null
@@ -1172,8 +1312,11 @@ private fun DeckStudioScreen(
                 )
             }
 
-            // Upper Pro Console: DECK A | MIXER CENTRAL | DECK B
+            // Upper BPM Studio Pro Console: PLAYER A | SAMPLE PLAYER + CROSSFADE | PLAYER B
             // Expands cleanly when the lower workspace is collapsed to its dock bar.
+            val hasAvailablePlaylistTracks = remember(librarySnapshot) {
+                librarySnapshot.tracksForPlaylist(librarySnapshot.activePlaylistId).any { it.available }
+            }
             Row(
                 modifier = Modifier
                     .weight(if (workspaceOpen) metrics.upperConsoleWeightOpen else 1f)
@@ -1181,14 +1324,14 @@ private fun DeckStudioScreen(
                 horizontalArrangement = Arrangement.spacedBy(metrics.sectionGapDp.dp)
             ) {
                 DeckPanel(
-                    title = "DECK A",
+                    deckIndex = 0,
+                    title = "PLAYER A",
                     state = deckA,
                     positionProvider = { telemetry.deckAPositionSeconds },
                     accent = TempoDecksColors.DeckAAccent,
-                    onSeek = { value ->
-                        if (engineReady) AudioBridge.nativeSeekDeck(0, value.toDouble())
-                        telemetry.setPositionForDeck(0, value)
-                    },
+                    hasPlaylistTracks = hasAvailablePlaylistTracks,
+                    workspaceOpen = workspaceOpen,
+                    onSeek = { value -> handleDeckSeek(0, value) },
                     onLoad = {
                         selectingDeck = 0
                         deckFilePicker.launch(arrayOf("audio/*"))
@@ -1198,13 +1341,31 @@ private fun DeckStudioScreen(
                     onStop = { handleDeckStop(0) },
                     onCue = { handleDeckCue(0) },
                     onCup = { handleDeckCup(0) },
+                    onTrackPrev = { handleDeckTrackStep(0, -1) },
+                    onTrackNext = { handleDeckTrackStep(0, +1) },
+                    onSearchBack = { handleDeckSearch(0, -DeckAutoAdvancePolicy.DEFAULT_SEARCH_STEP_SECONDS) },
+                    onSearchForward = { handleDeckSearch(0, +DeckAutoAdvancePolicy.DEFAULT_SEARCH_STEP_SECONDS) },
+                    onToggleAutoNext = {
+                        deckA = deckA.copy(modes = deckA.modes.copy(autoNext = !deckA.modes.autoNext))
+                        status = "Player A · Auto-Next ${if (deckA.modes.autoNext) "activé" else "désactivé"}."
+                    },
+                    onToggleRepeat = {
+                        deckA = deckA.copy(modes = deckA.modes.copy(repeat = !deckA.modes.repeat))
+                        status = "Player A · Repeat ${if (deckA.modes.repeat) "activé" else "désactivé"}."
+                    },
+                    onToggleShuffle = {
+                        deckA = deckA.copy(modes = deckA.modes.copy(shuffle = !deckA.modes.shuffle))
+                        status = "Player A · Shuffle ${if (deckA.modes.shuffle) "activé" else "désactivé"}."
+                    },
                     modifier = Modifier.weight(1f)
                 )
 
                 MixerPanel(
                     state = mixerState,
                     telemetry = telemetry,
+                    samplePads = samplePads,
                     compact = compact,
+                    workspaceOpen = workspaceOpen,
                     onDeckAVolumeChange = { v ->
                         mixerState = mixerState.copy(deckAVolume = v)
                         if (engineReady) AudioBridge.nativeSetDeckVolume(0, v)
@@ -1234,27 +1395,11 @@ private fun DeckStudioScreen(
                         if (engineReady) AudioBridge.nativeSetCrossfaderCurve(curve.nativeId)
                         status = "Courbe de fondu : ${curve.label}."
                     },
-                    onFadeDirectionChange = { dir ->
-                        mixerState = mixerState.copy(fadeDirection = dir)
-                    },
                     onFadeDurationChange = { sec ->
                         val clamped = DjConsoleMath.clampAutoFadeDuration(sec)
                         mixerState = mixerState.copy(fadeDurationSeconds = clamped)
                     },
-                    onStartAutoFade = {
-                        scope.launch {
-                            if (ensureEngineReady()) {
-                                val dir = mixerState.fadeDirection
-                                val dur = mixerState.fadeDurationSeconds
-                                val curve = mixerState.fadeCurve
-                                AudioBridge.nativeStartAutoFade(dir.nativeId, dur, curve.nativeId)
-                                telemetry.autoFadeProgress = 0f
-                                mixerState = mixerState.copy(autoFadeActive = true)
-                                status = "Transition ${dir.label} · ${curve.label} (${dur.roundToInt()}s)."
-                                DiagnosticJournal.write("INFO", "AutoFade START dir=${dir.label} curve=${curve.label} dur=${dur}s")
-                            }
-                        }
-                    },
+                    onStartAutoFadeDirection = { dir -> handleStartAutoFadeDirection(dir) },
                     onCancelAutoFade = {
                         if (engineReady) AudioBridge.nativeCancelAutoFade()
                         telemetry.autoFadeProgress = 0f
@@ -1268,18 +1413,29 @@ private fun DeckStudioScreen(
                     onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
                     onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },
                     onResetEq = { handleResetEq() },
+                    onLoadSamplePad = { padIdx ->
+                        selectingSamplePad = padIdx
+                        samplePadFilePicker.launch(arrayOf("audio/*"))
+                    },
+                    onTriggerSamplePad = { padIdx -> triggerSamplePad(padIdx) },
+                    onReleaseSamplePad = { padIdx -> releaseSamplePad(padIdx) },
+                    onStopSamplePad = { padIdx -> stopSamplePad(padIdx) },
+                    onStopAllSamplePads = { stopAllSamplePads() },
+                    onSamplePadVolumeChange = { padIdx, vol -> setSamplePadVolume(padIdx, vol) },
+                    onSamplePadModeChange = { padIdx, mode -> setSamplePadMode(padIdx, mode) },
+                    onClearSamplePad = { padIdx -> clearSamplePad(padIdx) },
                     modifier = Modifier.width(metrics.mixerWidthDp.dp)
                 )
 
                 DeckPanel(
-                    title = "DECK B",
+                    deckIndex = 1,
+                    title = "PLAYER B",
                     state = deckB,
                     positionProvider = { telemetry.deckBPositionSeconds },
                     accent = TempoDecksColors.DeckBAccent,
-                    onSeek = { value ->
-                        if (engineReady) AudioBridge.nativeSeekDeck(1, value.toDouble())
-                        telemetry.setPositionForDeck(1, value)
-                    },
+                    hasPlaylistTracks = hasAvailablePlaylistTracks,
+                    workspaceOpen = workspaceOpen,
+                    onSeek = { value -> handleDeckSeek(1, value) },
                     onLoad = {
                         selectingDeck = 1
                         deckFilePicker.launch(arrayOf("audio/*"))
@@ -1289,6 +1445,22 @@ private fun DeckStudioScreen(
                     onStop = { handleDeckStop(1) },
                     onCue = { handleDeckCue(1) },
                     onCup = { handleDeckCup(1) },
+                    onTrackPrev = { handleDeckTrackStep(1, -1) },
+                    onTrackNext = { handleDeckTrackStep(1, +1) },
+                    onSearchBack = { handleDeckSearch(1, -DeckAutoAdvancePolicy.DEFAULT_SEARCH_STEP_SECONDS) },
+                    onSearchForward = { handleDeckSearch(1, +DeckAutoAdvancePolicy.DEFAULT_SEARCH_STEP_SECONDS) },
+                    onToggleAutoNext = {
+                        deckB = deckB.copy(modes = deckB.modes.copy(autoNext = !deckB.modes.autoNext))
+                        status = "Player B · Auto-Next ${if (deckB.modes.autoNext) "activé" else "désactivé"}."
+                    },
+                    onToggleRepeat = {
+                        deckB = deckB.copy(modes = deckB.modes.copy(repeat = !deckB.modes.repeat))
+                        status = "Player B · Repeat ${if (deckB.modes.repeat) "activé" else "désactivé"}."
+                    },
+                    onToggleShuffle = {
+                        deckB = deckB.copy(modes = deckB.modes.copy(shuffle = !deckB.modes.shuffle))
+                        status = "Player B · Shuffle ${if (deckB.modes.shuffle) "activé" else "désactivé"}."
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1301,7 +1473,6 @@ private fun DeckStudioScreen(
                 onRightModuleChange = { rightModule = it },
                 snapshot = librarySnapshot,
                 libraryBusy = libraryBusy,
-                samplePads = samplePads,
                 deckAEq = mixerState.deckAEq,
                 deckBEq = mixerState.deckBEq,
                 compact = compact,
@@ -1382,17 +1553,6 @@ private fun DeckStudioScreen(
                 onImportPlaylistJson = {
                     importPlaylistLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                 },
-                onLoadSamplePad = { padIdx ->
-                    selectingSamplePad = padIdx
-                    samplePadFilePicker.launch(arrayOf("audio/*"))
-                },
-                onTriggerSamplePad = { padIdx -> triggerSamplePad(padIdx) },
-                onReleaseSamplePad = { padIdx -> releaseSamplePad(padIdx) },
-                onStopSamplePad = { padIdx -> stopSamplePad(padIdx) },
-                onStopAllSamplePads = { stopAllSamplePads() },
-                onSamplePadVolumeChange = { padIdx, vol -> setSamplePadVolume(padIdx, vol) },
-                onSamplePadModeChange = { padIdx, mode -> setSamplePadMode(padIdx, mode) },
-                onClearSamplePad = { padIdx -> clearSamplePad(padIdx) },
                 onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
                 onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },
                 onResetEq = { handleResetEq() },

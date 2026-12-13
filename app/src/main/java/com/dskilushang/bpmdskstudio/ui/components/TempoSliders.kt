@@ -33,10 +33,13 @@ fun TempoVerticalFader(
     accent: Color,
     onValueChange: (Float) -> Unit,
     resetValue: Float = 0.85f,
+    enabled: Boolean = true,
+    centerDetent: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val latestOnChange by rememberUpdatedState(onValueChange)
     val latestReset by rememberUpdatedState(resetValue)
+    val latestEnabled by rememberUpdatedState(enabled)
     val clamped = value.coerceIn(0f, 1f)
 
     Canvas(
@@ -44,6 +47,7 @@ fun TempoVerticalFader(
             var lastTapTimeMs = 0L
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                if (!latestEnabled) return@awaitEachGesture
                 val padYPx = 8.dp.toPx()
                 val now = System.currentTimeMillis()
                 val startPos = down.position
@@ -87,11 +91,18 @@ fun TempoVerticalFader(
         val padY = 8.dp.toPx()
         val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
         val cx = size.width / 2f
+        val tickColor = if (enabled) TempoDecksColors.FaderTick else TempoDecksColors.ControlDisabledBorder
+        val tickOuter = (size.width * 0.42f).coerceIn(7.dp.toPx(), 10.dp.toPx())
+        val tickInner = (trackW / 2f) + 2.dp.toPx()
 
-        for (i in 0..4) {
-            val ty = padY + usableH * (i / 4f)
-            drawLine(TempoDecksColors.FaderTick, Offset(cx - 10.dp.toPx(), ty), Offset(cx - 5.dp.toPx(), ty), 1.dp.toPx())
-            drawLine(TempoDecksColors.FaderTick, Offset(cx + 5.dp.toPx(), ty), Offset(cx + 10.dp.toPx(), ty), 1.dp.toPx())
+        val steps = if (centerDetent) 8 else 4
+        for (i in 0..steps) {
+            val ty = padY + usableH * (i / steps.toFloat())
+            val isCenter = centerDetent && i == steps / 2
+            val stroke = if (isCenter) 1.6.dp.toPx() else 1.dp.toPx()
+            val c = if (isCenter && enabled) TempoDecksColors.CenterDetent else tickColor
+            drawLine(c, Offset(cx - tickOuter, ty), Offset(cx - tickInner, ty), stroke)
+            drawLine(c, Offset(cx + tickInner, ty), Offset(cx + tickOuter, ty), stroke)
         }
 
         drawRoundRect(
@@ -102,23 +113,35 @@ fun TempoVerticalFader(
         )
 
         val thumbY = padY + (1f - clamped) * usableH
-        drawRoundRect(
-            color = accent.copy(alpha = 0.80f),
-            topLeft = Offset(cx - trackW / 2f, thumbY),
-            size = Size(trackW, (padY + usableH - thumbY).coerceAtLeast(0f)),
-            cornerRadius = CornerRadius(3.dp.toPx())
-        )
+        if (!centerDetent) {
+            drawRoundRect(
+                color = if (enabled) accent.copy(alpha = 0.80f) else TempoDecksColors.TextDisabled.copy(alpha = 0.25f),
+                topLeft = Offset(cx - trackW / 2f, thumbY),
+                size = Size(trackW, (padY + usableH - thumbY).coerceAtLeast(0f)),
+                cornerRadius = CornerRadius(3.dp.toPx())
+            )
+        } else {
+            val centerY = padY + usableH * 0.5f
+            val top = minOf(centerY, thumbY)
+            val fillH = abs(thumbY - centerY)
+            drawRoundRect(
+                color = if (enabled) accent.copy(alpha = 0.80f) else TempoDecksColors.TextDisabled.copy(alpha = 0.25f),
+                topLeft = Offset(cx - trackW / 2f, top),
+                size = Size(trackW, fillH),
+                cornerRadius = CornerRadius(3.dp.toPx())
+            )
+        }
 
-        val capW = (size.width * 0.86f).coerceAtLeast(18.dp.toPx())
-        val capH = 13.dp.toPx()
+        val capW = (size.width * 0.86f).coerceAtLeast(16.dp.toPx())
+        val capH = 12.dp.toPx()
         drawRoundRect(
-            color = TempoDecksColors.FaderCapBg,
+            color = if (enabled) TempoDecksColors.FaderCapBg else TempoDecksColors.ControlDisabledBg,
             topLeft = Offset(cx - capW / 2f, thumbY - capH / 2f),
             size = Size(capW, capH),
             cornerRadius = CornerRadius(3.dp.toPx())
         )
         drawLine(
-            color = accent,
+            color = if (enabled) accent else TempoDecksColors.TextDisabled,
             start = Offset(cx - capW / 2f + 2.dp.toPx(), thumbY),
             end = Offset(cx + capW / 2f - 2.dp.toPx(), thumbY),
             strokeWidth = 2.dp.toPx()
