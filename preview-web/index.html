@@ -4,14 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0d1117">
-<title>BPM-DSK Studio Pro — Reconstruction fidèle BPM Studio Pro (Tempo Decks)</title>
+<title>BPM-DSK Studio Pro — Alignement fidèle BPM Studio Pro Original (Silver / Titanium)</title>
 <style>
 :root{
   color-scheme:dark;
-  --bg:#0d1117; --surface:#161c24; --elev:#1e2631; --border:#2d3846;
-  --lcd:#0a0e14; --lcd-border:#232d3b;
-  --amber:#ffc247; --cyan:#42d6c5; --green:#2ecc71; --red:#ff6b6b;
-  --text:#f3f6f8; --text-2:#c7d3e0; --muted:#8c9dad; --disabled-bg:#141a22; --disabled-fg:#4d5c6c; --disabled-bd:#222c38;
+  --bg:#15181d; --surface:#3b434d; --elev:#2a313b; --border:#55606e;
+  --lcd:#080c17; --lcd-border:#1f2735;
+  --amber:#ffc247; --cyan:#42d6c5; --green:#2ecc61; --red:#e53935;
+  --text:#f0f4f8; --text-2:#dce3ec; --muted:#9aa6b5; --disabled-bg:#2a3038; --disabled-fg:#687482; --disabled-bd:#3c4550;
+  --brushed:linear-gradient(180deg,#4d5764 0%,#3a424c 52%,#2c333c 100%);
+  --keycap:linear-gradient(180deg,#495360 0%,#343c47 55%,#272d36 100%);
+  --keycap-red:linear-gradient(180deg,#f0534f 0%,#cf2c28 55%,#a61f1c 100%);
+  --keycap-green:linear-gradient(180deg,#46e279 0%,#26b855 55%,#1b8e3f 100%);
 }
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100vh;background:#080b10;color:var(--text);font:11px/1.3 Inter,system-ui,Segoe UI,Roboto,sans-serif;display:flex;flex-direction:column;align-items:center}
@@ -30,7 +34,7 @@ html,body{margin:0;min-height:100vh;background:#080b10;color:var(--text);font:11
 .console.z2453{width:800px;height:360px;padding:5px;gap:4px}
 .console.z2453-safe{width:760px;height:336px;padding:4px;gap:4px}
 
-.topbar{display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:4px 8px;height:30px;flex-shrink:0}
+.topbar{display:flex;align-items:center;gap:6px;background:var(--brushed);border:1px solid #677485;border-bottom-color:#1c2128;border-radius:6px;padding:4px 8px;height:30px;flex-shrink:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
 .brand{font-weight:900;color:var(--amber);letter-spacing:.05em;white-space:nowrap}
 .sep{width:1px;height:14px;background:var(--border)}
 .status{flex:1;color:var(--text-2);font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -44,7 +48,7 @@ html,body{margin:0;min-height:100vh;background:#080b10;color:var(--text);font:11
 .console.collapsed .upper{flex:1}
 .console.z2453 .upper,.console.z2453-safe .upper{grid-template-columns:1fr 232px 1fr;gap:4px}
 
-.deck{background:var(--surface);border:1px solid var(--border);border-radius:10px;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.deck{background:var(--brushed);border:1px solid #677485;border-bottom-color:#1b2027;border-radius:7px;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 3px 10px rgba(0,0,0,.4)}
 .deck.playing-a{border-color:rgba(255,194,71,.78)}
 .deck.playing-b{border-color:rgba(66,214,197,.78)}
 .accent-bar{height:2px;width:100%;flex-shrink:0}
@@ -88,17 +92,17 @@ html,body{margin:0;min-height:100vh;background:#080b10;color:var(--text);font:11
 .console.z2453:not(.collapsed) .micro-lbl,.console.z2453-safe:not(.collapsed) .micro-lbl{display:none}
 .tpair{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:2px;min-height:0}
 .tbtn{
-  cursor:pointer;border:1px solid var(--border);border-radius:6px;background:var(--elev);
+  cursor:pointer;border:1px solid #677485;border-bottom-color:#171c22;border-radius:5px;background:var(--keycap);
   color:var(--text-2);font-weight:900;font-size:10px;display:flex;align-items:center;justify-content:center;
-  min-height:0;padding:0;
+  min-height:0;padding:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 2px 3px rgba(0,0,0,.35);
 }
 .tbtn.a{color:var(--amber)}
 .tbtn.b{color:var(--cyan)}
 .tbtn.tall{flex:1}
-.tbtn.cue{border-color:rgba(255,107,107,.55);color:var(--red);background:rgba(255,107,107,.13)}
-.tbtn.cue.active{border-color:var(--red);background:rgba(255,107,107,.28)}
-.tbtn.play{border-color:rgba(46,204,113,.6);color:var(--green);background:rgba(46,204,113,.15);font-size:13px}
-.tbtn.play.active{border-color:var(--green);background:rgba(46,204,113,.30)}
+.tbtn.cue{border-color:#ff8480;border-bottom-color:#68110f;color:#fff;background:var(--keycap-red);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 2px 5px rgba(229,57,53,.35)}
+.tbtn.cue.active{filter:brightness(1.12);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),0 0 10px rgba(229,57,53,.55)}
+.tbtn.play{border-color:#7bf0a0;border-bottom-color:#0f5826;color:#fff;background:var(--keycap-green);font-size:13px;box-shadow:inset 0 1px 0 rgba(255,255,255,.38),0 2px 5px rgba(46,204,97,.35)}
+.tbtn.play.active{filter:brightness(1.12);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 0 10px rgba(46,204,97,.6)}
 .tbtn.cup-a{border-color:rgba(255,194,71,.5);color:var(--amber);background:rgba(255,194,71,.12)}
 .tbtn.cup-b{border-color:rgba(66,214,197,.5);color:var(--cyan);background:rgba(66,214,197,.12)}
 .tbtn.active-a{border-color:var(--amber);background:rgba(255,194,71,.25);color:var(--amber)}
@@ -128,7 +132,7 @@ html,body{margin:0;min-height:100vh;background:#080b10;color:var(--text);font:11
 .pitch-cap{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:16px;height:9px;background:var(--disabled-bg);border:1px solid var(--disabled-bd);border-radius:2px}
 .pitch-cap::after{content:"";position:absolute;left:2px;right:2px;top:50%;height:1.5px;background:var(--disabled-fg)}
 
-.center{background:var(--surface);border:1px solid var(--border);border-radius:10px;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.center{background:var(--brushed);border:1px solid #677485;border-bottom-color:#1b2027;border-radius:7px;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 3px 10px rgba(0,0,0,.4)}
 .center-dual{display:flex;height:2px}
 .center-dual div:first-child{flex:1;background:rgba(255,194,71,.6)}
 .center-dual div:last-child{flex:1;background:rgba(66,214,197,.6)}
@@ -171,10 +175,10 @@ html,body{margin:0;min-height:100vh;background:#080b10;color:var(--text);font:11
 
 .lower{flex:0.40;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .console.collapsed .lower{flex:none;height:30px;display:flex}
-.pane{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:4px;min-height:0;overflow:hidden}
+.pane{background:var(--brushed);border:1px solid #677485;border-bottom-color:#1b2027;border-radius:7px;padding:6px;display:flex;flex-direction:column;gap:4px;min-height:0;overflow:hidden;box-shadow:inset 0 1px 0 rgba(255,255,255,.2)}
 .pane-head{display:flex;justify-content:space-between;align-items:center;font-weight:900;font-size:10px}
 .list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:3px}
-.track-row{display:flex;align-items:center;gap:6px;background:var(--elev);border:1px solid var(--border);border-radius:5px;padding:4px 6px;font-size:10px}
+.track-row{display:flex;align-items:center;gap:6px;background:#0e1526;border:1px solid #26334a;border-radius:4px;padding:4px 6px;font-size:10px}
 .track-row .meta{flex:1;min-width:0}
 .track-row .t{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .track-row .s{font-size:9.5px;color:var(--muted)}
@@ -183,7 +187,7 @@ html,body{margin:0;min-height:100vh;background:#080b10;color:var(--text);font:11
 </head>
 <body>
 <div class="toolbar">
-  <div class="toolbar-title">BPM-DSK STUDIO PRO · Aperçu interactif fidèle BPM Studio Pro (Tempo Decks)</div>
+  <div class="toolbar-title">BPM-DSK STUDIO PRO · Alignement fidèle BPM Studio Pro Original (Silver / Titanium)</div>
   <div class="toolbar-group">
     <button class="vp-btn active" onclick="setViewport('tablet',false,this)">Tablette 1280×760 (Simultané)</button>
     <button class="vp-btn" onclick="setViewport('z2453',false,this)">Z2453 800×360 (Workspace Ouvert)</button>

@@ -1,8 +1,11 @@
 package com.dskilushang.bpmdskstudio
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +29,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -41,27 +47,21 @@ import com.dskilushang.bpmdskstudio.ui.components.TempoButtonStyle
 import com.dskilushang.bpmdskstudio.ui.components.TempoHorizontalSlider
 import com.dskilushang.bpmdskstudio.ui.components.TempoStatusBadge
 import com.dskilushang.bpmdskstudio.ui.components.TempoVerticalFader
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareColors
 import com.dskilushang.bpmdskstudio.ui.theme.LocalConsoleMetrics
-import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksIcons
-import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksRadii
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksSpacing
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBeveledKeycap
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBrushedFaceplate
+import com.dskilushang.bpmdskstudio.ui.theme.bpmMetallicSphere
+import com.dskilushang.bpmdskstudio.ui.theme.bpmRecessedLcd
 import kotlin.math.roundToInt
 
 /**
- * Faithful BPM Studio Pro Deck Panel (`PLAYER A` / `PLAYER B`) styled exclusively
- * with Tempo Decks visual identity tokens.
- *
- * Functional blueprint (exact BPM Studio Pro grouping & hierarchy):
- * - Header: PLAYER A/B + LOAD + STOP + live LED status badge
- * - Left main column:
- *   1. Recessed LCD: TRACK index, ELAPSED/REMAIN toggle, BPM, title/artist/album/format, CUE
- *   2. 2-row Transport Matrix: TRACK (|< / >|) + SEARCH (<< / >>), TIME / LOOP*, CUP,
- *      tall CUE pad, tall PLAY-PAUSE pad
- *   3. Bottom Seekbar with CUE marker + Auto-Next (->), Repeat, SHUFFLE switches
- * - Right PITCH column:
- *   A / B / C range keys, ON + ->/<-, PITCH BEND -/+, vertical 0% fader, TEMPO
- *   (strictly disabled until native JUCE pitch/tempo DSP exists — never deceptive).
+ * Module 1 — Faithful ALCATECH BPM Studio Pro Original Deck (`PLAYER A` / `PLAYER B`)
+ * with brushed Silver / Titanium faceplate, recessed deep-navy LCD, 3D beveled keycaps,
+ * iconic crimson RED CUE & emerald GREEN PLAY-PAUSE pads, metallic TIME/LOOP spheres,
+ * and calibrated PITCH column (strictly disabled until native pitch DSP exists).
  */
 @Composable
 internal fun DeckPanel(
@@ -86,6 +86,7 @@ internal fun DeckPanel(
     onToggleAutoNext: () -> Unit,
     onToggleRepeat: () -> Unit,
     onToggleShuffle: () -> Unit,
+    levelProvider: () -> Float = { 0f },
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
@@ -101,10 +102,10 @@ internal fun DeckPanel(
         else -> "EMPTY"
     }
     val statusAccent = when {
-        state.loading -> TempoDecksColors.DeckAAccent
-        state.playing -> TempoDecksColors.SuccessAccent
+        state.loading -> BpmHardwareColors.LedAmber
+        state.playing -> BpmHardwareColors.LedGreen
         state.loaded -> accent
-        else -> TempoDecksColors.TextSubtle
+        else -> BpmHardwareColors.SilkscreenSubtle
     }
 
     val artistText = state.metadata.displayArtist()
@@ -122,20 +123,17 @@ internal fun DeckPanel(
         modifier = modifier
             .testTag("${deckTag}_panel")
             .fillMaxHeight()
-            .clip(RoundedCornerShape(TempoDecksRadii.Lg))
-            .background(TempoDecksColors.PanelSurface)
-            .border(
-                width = if (state.playing) 1.5.dp else 1.dp,
-                color = if (state.playing) accent.copy(alpha = 0.78f) else TempoDecksColors.PanelBorder,
-                shape = RoundedCornerShape(TempoDecksRadii.Lg)
+            .bpmBrushedFaceplate(
+                cornerRadius = 6.dp,
+                activeAccent = if (state.playing) BpmHardwareColors.LedGreen.copy(alpha = 0.78f) else null
             )
     ) {
-        // Signature Tempo Decks top accent rail
+        // Metallic channel identification strip
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(2.dp)
-                .background(if (state.playing) accent else accent.copy(alpha = 0.35f))
+                .background(if (state.playing) BpmHardwareColors.LedGreen else accent.copy(alpha = 0.65f))
         )
 
         Column(
@@ -148,7 +146,7 @@ internal fun DeckPanel(
                 ),
             verticalArrangement = Arrangement.spacedBy(if (denseVertical) 2.dp else TempoDecksSpacing.Xs)
         ) {
-            // Deck Header: PLAYER A/B + LOAD + STOP + Status LED
+            // Engraved Metallic Deck Header: PLAYER A/B + LOAD + STOP + Hardware Status LED
             val hdrBtnH = if (denseVertical) 20.dp else 23.dp
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -162,15 +160,15 @@ internal fun DeckPanel(
                 ) {
                     Text(
                         text = title,
-                        color = accent,
+                        color = BpmHardwareColors.LcdAmber,
                         fontSize = if (denseVertical) 10.5.sp else metrics.labelFontSp.sp,
                         fontWeight = FontWeight.Black,
-                        letterSpacing = 0.6.sp,
+                        letterSpacing = 0.7.sp,
                         maxLines = 1
                     )
                     TempoActionButton(
                         label = "LOAD",
-                        accent = accent,
+                        accent = BpmHardwareColors.LcdAmber,
                         style = TempoButtonStyle.PILL,
                         icon = TempoDecksIcons.FolderOpen,
                         iconSize = 10.dp,
@@ -182,7 +180,7 @@ internal fun DeckPanel(
                     )
                     TempoActionButton(
                         label = if (compact) "" else "STOP",
-                        accent = TempoDecksColors.DangerAccent,
+                        accent = BpmHardwareColors.LedRed,
                         style = TempoButtonStyle.PILL,
                         icon = TempoDecksIcons.Stop,
                         iconSize = 9.dp,
@@ -201,7 +199,7 @@ internal fun DeckPanel(
                 )
             }
 
-            // Faithful BPM Studio Pro 2-column body: Main LCD + Transport (left) | PITCH column (right)
+            // Exact BPM Studio Pro 2-Column Body: Recessed LCD + Transport (left) | PITCH Column (right)
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -215,17 +213,14 @@ internal fun DeckPanel(
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(if (denseVertical) 2.dp else TempoDecksSpacing.Xs)
                 ) {
-                    // 1. BPM Studio Pro Recessed LCD (TRACK | ELAPSED/REMAIN | BPM + DSK Metadata)
+                    // 1. Authentic BPM Studio Pro Recessed Deep-Navy LCD
                     Column(
                         modifier = Modifier
                             .testTag("${deckTag}_lcd")
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(TempoDecksRadii.Sm))
-                            .background(TempoDecksColors.LcdBg)
-                            .border(
-                                width = 1.dp,
-                                color = if (state.playing) accent.copy(alpha = 0.40f) else TempoDecksColors.LcdBorder,
-                                shape = RoundedCornerShape(TempoDecksRadii.Sm)
+                            .bpmRecessedLcd(
+                                cornerRadius = 4.dp,
+                                borderColor = if (state.playing) BpmHardwareColors.LcdCurveBlue.copy(alpha = 0.72f) else BpmHardwareColors.LcdBorderOuter
                             )
                             .padding(
                                 horizontal = if (compact) 5.dp else TempoDecksSpacing.Sm,
@@ -233,7 +228,7 @@ internal fun DeckPanel(
                             ),
                         verticalArrangement = Arrangement.spacedBy(if (denseVertical) 1.dp else 2.dp)
                     ) {
-                        // Top LCD telemetry row: TRACK | ELAPSED/REMAIN | BPM
+                        // Top LCD telemetry row: TRACK | ELAPSED/REMAINING | BPM (classic amber legends + crisp digits)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -244,15 +239,15 @@ internal fun DeckPanel(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Text(
-                                    text = "TRK",
-                                    color = TempoDecksColors.TextHint,
+                                    text = if (compact) "TRK" else "TRACK",
+                                    color = BpmHardwareColors.LcdAmber,
                                     fontSize = metrics.microFontSp.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
                                 )
                                 Text(
                                     text = trackIndexText,
-                                    color = accent,
+                                    color = BpmHardwareColors.LcdDigits,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = metrics.microFontSp.sp,
                                     fontWeight = FontWeight.Black,
@@ -264,7 +259,6 @@ internal fun DeckPanel(
                                 positionProvider = positionProvider,
                                 durationSeconds = state.durationSeconds,
                                 showRemaining = showRemainingTime,
-                                accent = accent,
                                 dense = denseVertical,
                                 onToggleMode = { showRemainingTime = !showRemainingTime }
                             )
@@ -276,7 +270,7 @@ internal fun DeckPanel(
                                 if (!compact) {
                                     Text(
                                         text = "BPM",
-                                        color = TempoDecksColors.TextHint,
+                                        color = BpmHardwareColors.LcdAmber,
                                         fontSize = metrics.microFontSp.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1
@@ -284,7 +278,7 @@ internal fun DeckPanel(
                                 }
                                 Text(
                                     text = bpmValueText,
-                                    color = if (bpmValueText != "--") accent else TempoDecksColors.TextHint,
+                                    color = if (bpmValueText != "--") BpmHardwareColors.LcdBpmRed else BpmHardwareColors.SilkscreenDisabled,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = metrics.microFontSp.sp,
                                     fontWeight = FontWeight.Black,
@@ -293,7 +287,7 @@ internal fun DeckPanel(
                             }
                         }
 
-                        // DSK Track Metadata + CUE Readout
+                        // Metadata + CUE Readout
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -319,7 +313,7 @@ internal fun DeckPanel(
                             }
                             Text(
                                 text = titleSummary,
-                                color = if (state.loaded) TempoDecksColors.TextPrimary else TempoDecksColors.TextHint,
+                                color = if (state.loaded) BpmHardwareColors.LcdDigits else BpmHardwareColors.SilkscreenDisabled,
                                 fontSize = if (denseVertical) metrics.microFontSp.sp else metrics.bodyFontSp.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -330,13 +324,21 @@ internal fun DeckPanel(
                             )
                             Text(
                                 text = "C ${DjConsoleMath.formatDeckTime(state.cueSeconds)}",
-                                color = if (state.cueSeconds > 0f) TempoDecksColors.DangerAccent else TempoDecksColors.TextHint,
+                                color = if (state.cueSeconds > 0f) BpmHardwareColors.LcdBpmRed else BpmHardwareColors.SilkscreenDisabled,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = metrics.microFontSp.sp,
                                 fontWeight = if (state.cueSeconds > 0f) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1
                             )
                         }
+
+                        // Authentic BPM Studio Pro LCD bottom live level strip (draw-phase only)
+                        DeckLcdLevelStrip(
+                            levelProvider = levelProvider,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (denseVertical) 3.dp else 5.dp)
+                        )
                     }
 
                     // 2. Authentic BPM Studio Pro 2-Row Transport Matrix
@@ -351,7 +353,7 @@ internal fun DeckPanel(
                         // Col A: TRACK (|< >|) over SEARCH (<< >>)
                         Column(
                             modifier = Modifier
-                                .weight(1.10f)
+                                .weight(1.08f)
                                 .fillMaxHeight(),
                             verticalArrangement = Arrangement.spacedBy(if (denseVertical) 2.dp else 3.dp)
                         ) {
@@ -367,7 +369,6 @@ internal fun DeckPanel(
                                 DeckTransportIconPad(
                                     icon = TempoDecksIcons.SkipPrevious,
                                     contentDescription = "Piste précédente",
-                                    accent = accent,
                                     enabled = (hasPlaylistTracks || state.loaded) && !state.loading,
                                     onClick = onTrackPrev,
                                     modifier = Modifier
@@ -378,7 +379,6 @@ internal fun DeckPanel(
                                 DeckTransportIconPad(
                                     icon = TempoDecksIcons.SkipNext,
                                     contentDescription = "Piste suivante",
-                                    accent = accent,
                                     enabled = hasPlaylistTracks && !state.loading,
                                     onClick = onTrackNext,
                                     modifier = Modifier
@@ -399,7 +399,6 @@ internal fun DeckPanel(
                                 DeckTransportIconPad(
                                     icon = TempoDecksIcons.FastRewind,
                                     contentDescription = "Reculer 5 secondes",
-                                    accent = accent,
                                     enabled = state.loaded && !state.loading,
                                     onClick = onSearchBack,
                                     modifier = Modifier
@@ -410,7 +409,6 @@ internal fun DeckPanel(
                                 DeckTransportIconPad(
                                     icon = TempoDecksIcons.FastForward,
                                     contentDescription = "Avancer 5 secondes",
-                                    accent = accent,
                                     enabled = state.loaded && !state.loading,
                                     onClick = onSearchForward,
                                     modifier = Modifier
@@ -421,7 +419,7 @@ internal fun DeckPanel(
                             }
                         }
 
-                        // Col B: TIME / LOOP* over CUP (CUE-PLAY)
+                        // Col B: Metallic round TIME / LOOP* spheres over dark steel CUP (CUE-PLAY)
                         Column(
                             modifier = Modifier
                                 .weight(0.92f)
@@ -435,25 +433,27 @@ internal fun DeckPanel(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                DeckRoundIndicatorButton(
+                                DeckMetallicSphereButton(
                                     label = "T",
-                                    accent = accent,
+                                    accent = BpmHardwareColors.LedAmber,
                                     active = showRemainingTime,
                                     enabled = true,
+                                    compact = compact,
                                     onClick = { showRemainingTime = !showRemainingTime },
                                     modifier = Modifier
                                         .testTag("${deckTag}_time")
                                         .weight(1f)
                                         .fillMaxHeight()
                                 )
-                                DeckRoundIndicatorButton(
+                                DeckMetallicSphereButton(
                                     label = "L",
-                                    accent = TempoDecksColors.TextDisabled,
+                                    accent = BpmHardwareColors.SilkscreenDisabled,
                                     active = false,
                                     enabled = false,
+                                    compact = compact,
                                     onClick = {},
                                     modifier = Modifier
                                         .testTag("${deckTag}_loop")
@@ -464,10 +464,7 @@ internal fun DeckPanel(
                             if (showSubLabels) {
                                 DeckSectionMicroLabel("CUE-PLAY")
                             }
-                            DeckTallTextPad(
-                                label = "CUP",
-                                accent = accent,
-                                active = false,
+                            DeckCupHardwareKey(
                                 enabled = state.loaded && !state.loading,
                                 compact = compact,
                                 onClick = onCup,
@@ -478,19 +475,26 @@ internal fun DeckPanel(
                             )
                         }
 
-                        // Col C: Tall CUE Pad (2-row BPM Studio Pro height)
+                        // Col C: Iconic 3D Beveled CRIMSON RED CUE Keycap (2-row BPM Studio Pro height)
                         Column(
                             modifier = Modifier
-                                .weight(0.88f)
+                                .weight(0.90f)
                                 .fillMaxHeight(),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             if (showSubLabels) {
                                 DeckSectionMicroLabel("CUE")
                             }
-                            DeckTallTextPad(
-                                label = "CUE",
-                                accent = TempoDecksColors.DangerAccent,
+                            // Authentic hardware CUE LED bar directly above keycap
+                            Box(
+                                modifier = Modifier
+                                    .width(18.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (state.cueSeconds > 0f && state.loaded) BpmHardwareColors.LedRed else BpmHardwareColors.LedOff)
+                            )
+                            DeckCueRedPad(
                                 active = state.cueSeconds > 0f,
                                 enabled = state.loaded && !state.loading,
                                 compact = compact,
@@ -502,20 +506,28 @@ internal fun DeckPanel(
                             )
                         }
 
-                        // Col D: Tall PLAY-PAUSE Pad (2-row BPM Studio Pro height)
+                        // Col D: Iconic 3D Beveled EMERALD GREEN PLAY-PAUSE Keycap (2-row BPM Studio Pro height)
                         Column(
                             modifier = Modifier
                                 .weight(1.12f)
                                 .fillMaxHeight(),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             if (showSubLabels) {
                                 DeckSectionMicroLabel("PLAY-PAUSE")
                             }
-                            DeckPlayPausePad(
+                            // Authentic hardware PLAY green LED bar directly above keycap
+                            Box(
+                                modifier = Modifier
+                                    .width(18.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (state.playing) BpmHardwareColors.LedGreen else BpmHardwareColors.LedOff)
+                            )
+                            DeckPlayPauseGreenPad(
                                 playing = state.playing,
                                 enabled = state.loaded && !state.loading,
-                                accent = accent,
                                 onClick = { if (state.playing) onPause() else onPlay() },
                                 modifier = Modifier
                                     .testTag("${deckTag}_play_pause")
@@ -525,7 +537,7 @@ internal fun DeckPanel(
                         }
                     }
 
-                    // 3. Bottom Strip: Position Seekbar + Auto-Next (->) / Repeat / SHUFFLE
+                    // 3. Bottom Strip: Metallic Position Seekbar + Auto-Next (->) / Repeat / SHUFFLE
                     val modeBtnH = if (denseVertical) 20.dp else 23.dp
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -537,19 +549,18 @@ internal fun DeckPanel(
                                 positionProvider().coerceIn(0f, state.durationSeconds.coerceAtLeast(0.01f))
                             },
                             valueRange = 0f..state.durationSeconds.coerceAtLeast(0.01f),
-                            accent = accent,
+                            accent = BpmHardwareColors.LcdCurveBlue,
                             markerValue = if (state.loaded) state.cueSeconds else null,
                             enabled = state.loaded && state.durationSeconds > 0f,
                             onValueChange = onSeek,
                             modifier = Modifier
                                 .testTag("${deckTag}_seekbar")
                                 .weight(1f)
-                                .height(if (denseVertical) 20.dp else metrics.sliderHeightDp.dp)
+                                .height(if (denseVertical) 19.dp else metrics.sliderHeightDp.dp)
                         )
                         DeckModeIconToggle(
                             icon = TempoDecksIcons.ArrowRight,
                             contentDescription = "Auto-Next",
-                            accent = accent,
                             active = state.modes.autoNext,
                             height = modeBtnH,
                             onClick = onToggleAutoNext,
@@ -558,7 +569,6 @@ internal fun DeckPanel(
                         DeckModeIconToggle(
                             icon = TempoDecksIcons.Repeat,
                             contentDescription = "Repeat",
-                            accent = accent,
                             active = state.modes.repeat,
                             height = modeBtnH,
                             onClick = onToggleRepeat,
@@ -566,7 +576,7 @@ internal fun DeckPanel(
                         )
                         TempoActionButton(
                             label = if (compact) "SHF" else "SHUFFLE",
-                            accent = accent,
+                            accent = BpmHardwareColors.LedGreen,
                             style = TempoButtonStyle.PILL,
                             active = state.modes.shuffle,
                             height = modeBtnH,
@@ -591,10 +601,37 @@ internal fun DeckPanel(
 }
 
 /**
- * Authentic BPM Studio Pro right-side PITCH section.
- * All controls are strictly disabled (`enabled = false`) because JUCE does not yet implement
- * Deck Pitch, Pitch Bend, A/B/C ranges, or Master Tempo DSP.
+ * Draw-phase mini horizontal level strip inside the BPM Studio Pro Deck LCD.
  */
+@Composable
+private fun DeckLcdLevelStrip(
+    levelProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val level = levelProvider().coerceIn(0f, 1f)
+        val segments = 20
+        val gap = 1.5.dp.toPx()
+        val segW = ((size.width - gap * (segments - 1)) / segments).coerceAtLeast(1.5f)
+        val lit = (level * segments + 0.3f).toInt().coerceIn(0, segments)
+        for (i in 0 until segments) {
+            val x = i * (segW + gap)
+            val color = when {
+                i >= lit -> BpmHardwareColors.LcdSpectrumIdle
+                i >= 17 -> BpmHardwareColors.LedRed
+                i >= 13 -> BpmHardwareColors.LedAmber
+                else -> BpmHardwareColors.LcdCurveBlue
+            }
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, 0f),
+                size = Size(segW, size.height),
+                cornerRadius = CornerRadius(1.dp.toPx())
+            )
+        }
+    }
+}
+
 @Composable
 private fun BpmPitchDisabledColumn(
     deckIndex: Int,
@@ -612,15 +649,14 @@ private fun BpmPitchDisabledColumn(
             .testTag("${deckTag}_pitch_zone")
             .width(width)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(TempoDecksRadii.Sm))
-            .background(TempoDecksColors.PanelElevated.copy(alpha = 0.65f))
-            .border(1.dp, TempoDecksColors.ControlDisabledBorder, RoundedCornerShape(TempoDecksRadii.Sm))
+            .clip(RoundedCornerShape(4.dp))
+            .background(BpmHardwareColors.TitaniumDeep.copy(alpha = 0.72f))
+            .border(1.dp, BpmHardwareColors.RimDark, RoundedCornerShape(4.dp))
             .padding(horizontal = 3.dp, vertical = if (dense) 2.dp else 4.dp),
         verticalArrangement = Arrangement.spacedBy(if (dense) 2.dp else 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         if (expanded) {
-            // Two sub-columns matching BPM Studio Pro desktop screenshot exactly
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -653,7 +689,7 @@ private fun BpmPitchDisabledColumn(
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = "0%",
-                        color = TempoDecksColors.TextDisabled,
+                        color = BpmHardwareColors.SilkscreenDisabled,
                         fontFamily = FontFamily.Monospace,
                         fontSize = metrics.microFontSp.sp,
                         fontWeight = FontWeight.Bold,
@@ -678,7 +714,7 @@ private fun BpmPitchDisabledColumn(
                     }
                     TempoVerticalFader(
                         value = 0.5f,
-                        accent = TempoDecksColors.TextDisabled,
+                        accent = BpmHardwareColors.SilkscreenDisabled,
                         onValueChange = {},
                         resetValue = 0.5f,
                         enabled = false,
@@ -698,7 +734,6 @@ private fun BpmPitchDisabledColumn(
                     .fillMaxWidth()
             )
         } else {
-            // Compact vertical column preserving exact BPM Studio Pro pitch controls without cramping Deck
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(1.5.dp)
@@ -729,7 +764,7 @@ private fun BpmPitchDisabledColumn(
             ) {
                 TempoVerticalFader(
                     value = 0.5f,
-                    accent = TempoDecksColors.TextDisabled,
+                    accent = BpmHardwareColors.SilkscreenDisabled,
                     onValueChange = {},
                     resetValue = 0.5f,
                     enabled = false,
@@ -761,14 +796,18 @@ private fun DisabledMicroKey(
     Box(
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(TempoDecksRadii.Xs))
-            .background(TempoDecksColors.ControlDisabledBg)
-            .border(1.dp, TempoDecksColors.ControlDisabledBorder, RoundedCornerShape(TempoDecksRadii.Xs)),
+            .bpmBeveledKeycap(
+                topColor = BpmHardwareColors.KeyDisabledTop,
+                midColor = BpmHardwareColors.KeyDisabledTop,
+                bottomColor = BpmHardwareColors.KeyDisabledBottom,
+                cornerRadius = 3.dp,
+                enabled = false
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = TempoDecksColors.TextDisabled,
+            color = BpmHardwareColors.SilkscreenDisabled,
             fontSize = metrics.microFontSp.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
@@ -785,15 +824,19 @@ private fun DisabledMicroIconKey(
     Box(
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(TempoDecksRadii.Xs))
-            .background(TempoDecksColors.ControlDisabledBg)
-            .border(1.dp, TempoDecksColors.ControlDisabledBorder, RoundedCornerShape(TempoDecksRadii.Xs)),
+            .bpmBeveledKeycap(
+                topColor = BpmHardwareColors.KeyDisabledTop,
+                midColor = BpmHardwareColors.KeyDisabledTop,
+                bottomColor = BpmHardwareColors.KeyDisabledBottom,
+                cornerRadius = 3.dp,
+                enabled = false
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = TempoDecksColors.TextDisabled,
+            tint = BpmHardwareColors.SilkscreenDisabled,
             modifier = Modifier.size(10.dp)
         )
     }
@@ -807,7 +850,7 @@ private fun DeckSectionMicroLabel(
     val metrics = LocalConsoleMetrics.current
     Text(
         text = text,
-        color = if (disabled) TempoDecksColors.TextDisabled else TempoDecksColors.TextHint,
+        color = if (disabled) BpmHardwareColors.SilkscreenDisabled else BpmHardwareColors.SilkscreenSubtle,
         fontSize = metrics.microFontSp.sp,
         fontWeight = FontWeight.Bold,
         textAlign = TextAlign.Center,
@@ -821,93 +864,44 @@ private fun DeckSectionMicroLabel(
 private fun DeckTransportIconPad(
     icon: ImageVector,
     contentDescription: String,
-    accent: Color,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(TempoDecksRadii.Sm))
-            .background(if (enabled) TempoDecksColors.ControlIdleBg else TempoDecksColors.ControlDisabledBg)
-            .border(
-                width = 1.dp,
-                color = if (enabled) TempoDecksColors.PanelBorder else TempoDecksColors.ControlDisabledBorder,
-                shape = RoundedCornerShape(TempoDecksRadii.Sm)
+            .bpmBeveledKeycap(
+                topColor = BpmHardwareColors.KeySilverTop,
+                midColor = BpmHardwareColors.KeySilverMid,
+                bottomColor = BpmHardwareColors.KeySilverBottom,
+                cornerRadius = 4.dp,
+                pressed = pressed,
+                enabled = enabled
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (enabled) accent else TempoDecksColors.TextDisabled,
+            tint = if (enabled) Color.White else BpmHardwareColors.SilkscreenDisabled,
             modifier = Modifier.size(13.dp)
         )
     }
 }
 
+/**
+ * Authentic round 3D brushed-silver sphere button for BPM Studio Pro TIME & LOOP switches.
+ */
 @Composable
-private fun DeckRoundIndicatorButton(
-    label: String,
-    accent: Color,
-    active: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val metrics = LocalConsoleMetrics.current
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(TempoDecksRadii.Sm))
-            .background(
-                when {
-                    !enabled -> TempoDecksColors.ControlDisabledBg
-                    active -> accent.copy(alpha = 0.24f)
-                    else -> TempoDecksColors.ControlIdleBg
-                }
-            )
-            .border(
-                width = 1.dp,
-                color = when {
-                    !enabled -> TempoDecksColors.ControlDisabledBorder
-                    active -> accent
-                    else -> TempoDecksColors.PanelBorder
-                },
-                shape = RoundedCornerShape(TempoDecksRadii.Sm)
-            )
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            !enabled -> TempoDecksColors.TextDisabled.copy(alpha = 0.5f)
-                            active -> accent
-                            else -> accent.copy(alpha = 0.45f)
-                        }
-                    )
-            )
-            Text(
-                text = label,
-                color = if (enabled) (if (active) accent else TempoDecksColors.TextSecondary) else TempoDecksColors.TextDisabled,
-                fontSize = metrics.microFontSp.sp,
-                fontWeight = FontWeight.Black,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun DeckTallTextPad(
+private fun DeckMetallicSphereButton(
     label: String,
     accent: Color,
     active: Boolean,
@@ -918,73 +912,152 @@ private fun DeckTallTextPad(
 ) {
     val metrics = LocalConsoleMetrics.current
     Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(TempoDecksRadii.Sm))
-            .background(
-                when {
-                    !enabled -> TempoDecksColors.ControlDisabledBg
-                    active -> accent.copy(alpha = 0.28f)
-                    else -> accent.copy(alpha = 0.14f)
-                }
-            )
-            .border(
-                width = if (active) 1.5.dp else 1.dp,
-                color = when {
-                    !enabled -> TempoDecksColors.ControlDisabledBorder
-                    active -> accent
-                    else -> accent.copy(alpha = 0.55f)
+        modifier = modifier.clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(if (compact) 21.dp else 25.dp)
+                .bpmMetallicSphere(active = active, enabled = enabled, accent = accent),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (!enabled) {
+                    BpmHardwareColors.SilkscreenDisabled
+                } else if (active) {
+                    BpmHardwareColors.ChassisBg
+                } else {
+                    Color.White
                 },
-                shape = RoundedCornerShape(TempoDecksRadii.Sm)
+                fontSize = metrics.microFontSp.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1
             )
-            .clickable(enabled = enabled, onClick = onClick),
+        }
+    }
+}
+
+@Composable
+private fun DeckCupHardwareKey(
+    enabled: Boolean,
+    compact: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val metrics = LocalConsoleMetrics.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        modifier = modifier
+            .bpmBeveledKeycap(
+                topColor = BpmHardwareColors.CupSteelTop,
+                midColor = BpmHardwareColors.CupSteelMid,
+                bottomColor = BpmHardwareColors.CupSteelBottom,
+                cornerRadius = 4.dp,
+                pressed = pressed,
+                enabled = enabled
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = label,
-            color = if (enabled) accent else TempoDecksColors.TextDisabled,
+            text = "CUP",
+            color = if (enabled) Color.White else BpmHardwareColors.SilkscreenDisabled,
             fontSize = if (compact) metrics.labelFontSp.sp else metrics.bodyFontSp.sp,
             fontWeight = FontWeight.Black,
-            letterSpacing = 0.4.sp,
+            letterSpacing = 0.5.sp,
             maxLines = 1
         )
     }
 }
 
+/**
+ * Iconic ALCATECH BPM Studio Pro 3D Beveled Crimson Red CUE Keycap.
+ */
 @Composable
-private fun DeckPlayPausePad(
-    playing: Boolean,
+private fun DeckCueRedPad(
+    active: Boolean,
     enabled: Boolean,
-    accent: Color,
+    compact: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val effectiveAccent = if (playing) TempoDecksColors.SuccessAccent else accent
+    val metrics = LocalConsoleMetrics.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(TempoDecksRadii.Sm))
-            .background(
-                when {
-                    !enabled -> TempoDecksColors.ControlDisabledBg
-                    playing -> TempoDecksColors.SuccessAccent.copy(alpha = 0.28f)
-                    else -> TempoDecksColors.SuccessAccent.copy(alpha = 0.15f)
-                }
+            .bpmBeveledKeycap(
+                topColor = if (enabled) BpmHardwareColors.CueRedTop else BpmHardwareColors.CueRedDisabledTop,
+                midColor = if (enabled) BpmHardwareColors.CueRedMid else BpmHardwareColors.CueRedDisabledTop,
+                bottomColor = if (enabled) BpmHardwareColors.CueRedBottom else BpmHardwareColors.CueRedDisabledBottom,
+                bevelHighlight = BpmHardwareColors.CueRedBevel.copy(alpha = if (active) 0.9f else 0.65f),
+                borderColor = if (active && enabled) BpmHardwareColors.CueRedBevel else BpmHardwareColors.RimDark,
+                cornerRadius = 4.dp,
+                pressed = pressed,
+                enabled = enabled
             )
-            .border(
-                width = if (playing) 1.6.dp else 1.dp,
-                color = when {
-                    !enabled -> TempoDecksColors.ControlDisabledBorder
-                    playing -> TempoDecksColors.SuccessAccent
-                    else -> TempoDecksColors.SuccessAccent.copy(alpha = 0.62f)
-                },
-                shape = RoundedCornerShape(TempoDecksRadii.Sm)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "CUE",
+            color = if (enabled) Color.White else BpmHardwareColors.SilkscreenDisabled,
+            fontSize = if (compact) metrics.labelFontSp.sp else metrics.bodyFontSp.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 0.6.sp,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Iconic ALCATECH BPM Studio Pro 3D Beveled Emerald Green PLAY-PAUSE Keycap.
+ */
+@Composable
+private fun DeckPlayPauseGreenPad(
+    playing: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        modifier = modifier
+            .bpmBeveledKeycap(
+                topColor = if (enabled) BpmHardwareColors.PlayGreenTop else BpmHardwareColors.PlayGreenDisabledTop,
+                midColor = if (enabled) BpmHardwareColors.PlayGreenMid else BpmHardwareColors.PlayGreenDisabledTop,
+                bottomColor = if (enabled) BpmHardwareColors.PlayGreenBottom else BpmHardwareColors.PlayGreenDisabledBottom,
+                bevelHighlight = BpmHardwareColors.PlayGreenBevel.copy(alpha = if (playing) 0.95f else 0.68f),
+                borderColor = if (playing && enabled) BpmHardwareColors.PlayGreenBevel else BpmHardwareColors.RimDark,
+                cornerRadius = 4.dp,
+                pressed = pressed,
+                enabled = enabled
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = TempoDecksIcons.PlayPause,
             contentDescription = if (playing) "Pause" else "Play",
-            tint = if (enabled) effectiveAccent else TempoDecksColors.TextDisabled,
+            tint = if (enabled) Color.White else BpmHardwareColors.SilkscreenDisabled,
             modifier = Modifier.size(18.dp)
         )
     }
@@ -994,50 +1067,66 @@ private fun DeckPlayPausePad(
 private fun DeckModeIconToggle(
     icon: ImageVector,
     contentDescription: String,
-    accent: Color,
     active: Boolean,
     height: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Row(
         modifier = modifier
             .height(height)
-            .width(height + 2.dp)
-            .clip(RoundedCornerShape(TempoDecksRadii.Xs))
-            .background(if (active) accent.copy(alpha = 0.26f) else TempoDecksColors.ControlIdleBg)
-            .border(
-                width = if (active) 1.4.dp else 1.dp,
-                color = if (active) accent else TempoDecksColors.PanelBorder,
-                shape = RoundedCornerShape(TempoDecksRadii.Xs)
+            .width(height + 4.dp)
+            .bpmBeveledKeycap(
+                topColor = BpmHardwareColors.KeySilverTop,
+                midColor = BpmHardwareColors.KeySilverMid,
+                bottomColor = BpmHardwareColors.KeySilverBottom,
+                borderColor = if (active) BpmHardwareColors.LedGreen else BpmHardwareColors.RimDark,
+                cornerRadius = 3.dp,
+                pressed = pressed,
+                enabled = true
             )
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)
     ) {
+        Box(
+            modifier = Modifier
+                .size(4.dp)
+                .clip(CircleShape)
+                .background(if (active) BpmHardwareColors.LedGreen else BpmHardwareColors.LedOff)
+        )
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) accent else TempoDecksColors.TextMuted,
-            modifier = Modifier.size(12.dp)
+            tint = if (active) BpmHardwareColors.LedGreen else BpmHardwareColors.SilkscreenText,
+            modifier = Modifier.size(11.dp)
         )
     }
 }
 
 /**
- * Leaf composable reading 65 ms [positionProvider] so only this text recomposes during playback.
- * Tap toggles between ELAPSED (`01:42 / 04:00`) and REMAIN (`-02:18 / 04:00`).
+ * Leaf composable reading 65 ms [positionProvider] so only this readout recomposes during playback.
+ * Tap toggles between ELAPSED and REMAINING. Turns red during the final 10 seconds (classic BPM Studio Pro cue).
  */
 @Composable
 private fun DeckTimeReadout(
     positionProvider: () -> Float,
     durationSeconds: Float,
     showRemaining: Boolean,
-    accent: Color,
     dense: Boolean,
     onToggleMode: () -> Unit
 ) {
     val metrics = LocalConsoleMetrics.current
     val pos = positionProvider()
+    val remainingSec = (durationSeconds - pos).coerceAtLeast(0f)
+    val endWarning = durationSeconds > 12f && pos > 0f && remainingSec <= 10f
     val primary = if (showRemaining) {
         DeckTrackMetadata.formatRemainingTime(pos, durationSeconds)
     } else {
@@ -1050,14 +1139,14 @@ private fun DeckTimeReadout(
     ) {
         Text(
             text = if (showRemaining) "REM" else "ELP",
-            color = TempoDecksColors.TextHint,
+            color = BpmHardwareColors.LcdAmber,
             fontSize = metrics.microFontSp.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
         )
         Text(
             text = "$primary/${DjConsoleMath.formatDeckTime(durationSeconds)}",
-            color = accent,
+            color = if (endWarning) BpmHardwareColors.LcdBpmRed else BpmHardwareColors.LcdDigits,
             fontFamily = FontFamily.Monospace,
             fontSize = if (dense) 11.sp else metrics.readoutFontSp.sp,
             fontWeight = FontWeight.Bold,

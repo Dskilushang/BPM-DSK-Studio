@@ -1,5 +1,7 @@
 package com.dskilushang.bpmdskstudio
 
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareColors
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareMath
 import com.dskilushang.bpmdskstudio.ui.theme.ConsoleResponsiveCalculator
 import com.dskilushang.bpmdskstudio.ui.theme.ScreenTier
 import org.junit.Assert.assertEquals
@@ -213,5 +215,58 @@ class BpmDeckReconstructionTest {
 
         val tablet1280 = ConsoleResponsiveCalculator.calculate(1280f, 800f)
         assertTrue(tablet1280.showSimultaneousSampleAndCrossfade(workspaceOpen = true))
+    }
+
+    @Test
+    fun bpmHardwareMath_mixerDbReadoutEqCurveOverloadAndNullSanitizationAreExact() {
+        // Authentic Mixer dB LCD formatting
+        assertEquals(" 0.0", BpmHardwareMath.linearVolumeToDbString(1.0f))
+        assertEquals("-∞", BpmHardwareMath.linearVolumeToDbString(0.0f))
+        assertEquals("-∞", BpmHardwareMath.linearVolumeToDbString(0.85f, muted = true))
+        assertTrue(BpmHardwareMath.linearVolumeToDbString(0.5f).startsWith("-6.0"))
+
+        // 3-band Graphic Equalizer response curve (active vs bypass)
+        val eqBoost = DeckEqState(gainDb = 2f, lowDb = 6f, midDb = -4f, highDb = 5f, enabled = true)
+        assertTrue("LOW region must show positive boost", BpmHardwareMath.evaluateEqCurveDb(eqBoost, 0.16f, true) > 5f)
+        assertTrue("MID region must reflect negative cut", BpmHardwareMath.evaluateEqCurveDb(eqBoost, 0.50f, true) < 0f)
+        assertTrue("HIGH region must show positive boost", BpmHardwareMath.evaluateEqCurveDb(eqBoost, 0.84f, true) > 4f)
+        assertEquals("Bypassed EQ must render flat 0 dB curve", 0f, BpmHardwareMath.evaluateEqCurveDb(eqBoost, 0.16f, false), 1e-5f)
+
+        // Honest OVER clip LED detection
+        assertFalse(BpmHardwareMath.isEqOverload(DeckEqState(), liveLevel = 0.5f, eqEnabled = true))
+        assertTrue(BpmHardwareMath.isEqOverload(DeckEqState(), liveLevel = 0.96f, eqEnabled = true))
+        assertTrue(BpmHardwareMath.isEqOverload(DeckEqState(gainDb = 8f, lowDb = 8f), liveLevel = 0.2f, eqEnabled = true))
+
+        // Literal "null" metadata sanitization (prevents "null · 04:14 · MP3" in Playlist / Library / Deck LCD)
+        assertNull(BpmHardwareMath.sanitizeMetadataText(null))
+        assertNull(BpmHardwareMath.sanitizeMetadataText(""))
+        assertNull(BpmHardwareMath.sanitizeMetadataText("   "))
+        assertNull(BpmHardwareMath.sanitizeMetadataText("null"))
+        assertNull(BpmHardwareMath.sanitizeMetadataText(" NULL "))
+        assertEquals("DSKILUSHANG", BpmHardwareMath.sanitizeMetadataText(" DSKILUSHANG "))
+
+        val nullArtistTrack = LibraryTrack(
+            uri = "content://media/99",
+            title = "deixa langa DSKILUSHANG",
+            artist = "null",
+            durationSeconds = 254.0,
+            format = "mp3",
+            fileName = "deixa.mp3",
+            available = true,
+            metadataLoaded = true
+        )
+        val subtitle = WorkspaceMetadataFormatter.formatTrackSubtitle(nullArtistTrack, compact = true)
+        assertFalse("Subtitle must never display literal 'null', was: $subtitle", subtitle.contains("null", ignoreCase = true))
+        assertEquals("04:14 · MP3", subtitle)
+        assertEquals("", DeckTrackMetadata.fromLibraryTrack(nullArtistTrack).displayArtist())
+
+        // Authentic BPM Studio Pro Mixer + Equalizer modules both registered without duplicating Samples
+        val names = WorkspaceModule.values().map { it.name }.toSet()
+        assertTrue(names.contains("MIXER"))
+        assertTrue(names.contains("EQ_FX"))
+        assertFalse(names.contains("SAMPLES"))
+        assertEquals(0xFF47505CL, BpmHardwareColors.HEX_TITANIUM_TOP)
+        assertEquals(0xFFE53935L, BpmHardwareColors.HEX_CUE_RED)
+        assertEquals(0xFF2ECC61L, BpmHardwareColors.HEX_PLAY_GREEN)
     }
 }

@@ -50,38 +50,41 @@ import com.dskilushang.bpmdskstudio.ui.components.TempoActionButton
 import com.dskilushang.bpmdskstudio.ui.components.TempoButtonStyle
 import com.dskilushang.bpmdskstudio.ui.components.TempoIconButton
 import com.dskilushang.bpmdskstudio.ui.components.TempoStatusBadge
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareColors
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareMath
 import com.dskilushang.bpmdskstudio.ui.theme.LocalConsoleMetrics
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksIcons
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksRadii
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksSpacing
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBrushedFaceplate
 import java.util.Locale
 
 internal enum class WorkspaceModule(val label: String, val description: String, val ready: Boolean) {
     PLAYLIST("PLAYLIST", "Gestion multi-playlists, recherche, tri manuel et import/export JSON.", true),
     LIBRARY("BIBLIOTHÈQUE", "Catalogue audio, recherche titre/artiste/album, tri et réassociation.", true),
-    EQ_FX("EQ / FX", "Égalisation 3 bandes (HI / MID / LOW) et gain des Decks A & B.", true),
+    MIXER("MIXER", "Canaux audio Player A, Player B, Sampler, Master, VU-mètres et Mute.", true),
+    EQ_FX("ÉGALISEUR", "Égaliseur graphique 3 bandes (GAIN / LOW / MID / HIGH), courbe LCD, ON et Reset.", true),
     LOOP("LOOP SAMPLER", "Création et déclenchement de boucles rythmiques.", false),
     SAMPLE_EDITOR("SAMPLE EDITOR", "Découpe, ajustement et préparation des échantillons.", false),
-    BPM("BPM / OUTILS", "Compteur BPM, synchronisation et beatmatching.", false),
+    BPM("BPM / OUTILS", "Compteur BPM, TAP BPM, synchronisation et beatmatching.", false),
     RECORD("RECORDER", "Enregistrement du mix Master, niveaux et AGC.", false)
 }
 
 /**
  * Pure-Kotlin metadata line formatter for Library & Playlist rows.
- * Keeps rows scannable by skipping absent BPM/album noise while preserving all extracted metadata.
+ * Keeps rows scannable by skipping absent BPM/album/literal-"null" noise while preserving all extracted metadata.
  */
 internal object WorkspaceMetadataFormatter {
     fun formatTrackSubtitle(track: LibraryTrack, compact: Boolean): String {
         val parts = ArrayList<String>(5)
-        val artist = track.artist?.takeIf { it.isNotBlank() }
+        val artist = BpmHardwareMath.sanitizeMetadataText(track.artist)
+            ?: BpmHardwareMath.sanitizeMetadataText(track.displayArtist())
         if (artist != null) {
             parts.add(artist)
-        } else {
-            parts.add(track.displayArtist())
         }
         if (!compact) {
-            track.album?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+            BpmHardwareMath.sanitizeMetadataText(track.album)?.let { parts.add(it) }
         }
         if (track.durationSeconds != null && track.durationSeconds.isFinite() && track.durationSeconds > 0.0) {
             parts.add(DjConsoleMath.formatOptionalDuration(track.durationSeconds))
@@ -89,7 +92,7 @@ internal object WorkspaceMetadataFormatter {
         if (track.bpm != null && track.bpm.isFinite() && track.bpm > 0.0) {
             parts.add(DjConsoleMath.formatOptionalBpm(track.bpm))
         }
-        val fmt = track.format?.trim()?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT)
+        val fmt = BpmHardwareMath.sanitizeMetadataText(track.format)?.uppercase(Locale.ROOT)
         if (fmt != null && fmt != "AUDIO" && fmt != LibraryTrack.UNKNOWN_FORMAT.uppercase(Locale.ROOT)) {
             parts.add(fmt)
         }
@@ -98,15 +101,17 @@ internal object WorkspaceMetadataFormatter {
 }
 
 private fun WorkspaceModule.accentColor(): Color = when (this) {
-    WorkspaceModule.PLAYLIST -> TempoDecksColors.DeckAAccent
-    WorkspaceModule.LIBRARY -> TempoDecksColors.DeckBAccent
-    WorkspaceModule.EQ_FX -> TempoDecksColors.TextPrimary
-    else -> TempoDecksColors.DeckAAccent
+    WorkspaceModule.PLAYLIST -> BpmHardwareColors.LcdAmber
+    WorkspaceModule.LIBRARY -> BpmHardwareColors.LcdCurveCyan
+    WorkspaceModule.MIXER -> BpmHardwareColors.LedGreen
+    WorkspaceModule.EQ_FX -> BpmHardwareColors.LcdDigits
+    else -> BpmHardwareColors.LcdAmber
 }
 
 private fun WorkspaceModule.iconVector(): ImageVector = when (this) {
     WorkspaceModule.PLAYLIST -> TempoDecksIcons.Playlist
     WorkspaceModule.LIBRARY -> TempoDecksIcons.Library
+    WorkspaceModule.MIXER -> TempoDecksIcons.Equalizer
     WorkspaceModule.EQ_FX -> TempoDecksIcons.Equalizer
     else -> TempoDecksIcons.LayoutSplit
 }
@@ -140,6 +145,19 @@ internal fun WorkspaceArea(
     onDeckGainChange: (Int, Float) -> Unit,
     onDeckEqChange: (Int, Int, Float) -> Unit,
     onResetEq: () -> Unit,
+    mixerState: MixerConsoleState = MixerConsoleState(deckAEq = deckAEq, deckBEq = deckBEq),
+    telemetry: StudioTelemetryState = remember { StudioTelemetryState() },
+    samplePads: List<SamplePadConfig> = emptyList(),
+    onDeckAVolumeChange: (Float) -> Unit = {},
+    onDeckBVolumeChange: (Float) -> Unit = {},
+    onMasterVolumeChange: (Float) -> Unit = {},
+    onToggleDeckAMute: () -> Unit = {},
+    onToggleDeckBMute: () -> Unit = {},
+    onToggleMasterMute: () -> Unit = {},
+    onSamplePadVolumeChange: (Int, Float) -> Unit = { _, _ -> },
+    onStopAllSamplePads: () -> Unit = {},
+    onToggleDeckEqEnabled: (Int) -> Unit = {},
+    onResetDeckEq: (Int) -> Unit = { onResetEq() },
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
@@ -147,7 +165,9 @@ internal fun WorkspaceArea(
     fun reopenSecondPane(current: WorkspaceModule): WorkspaceModule =
         when (current) {
             WorkspaceModule.PLAYLIST -> WorkspaceModule.LIBRARY
-            WorkspaceModule.LIBRARY -> WorkspaceModule.EQ_FX
+            WorkspaceModule.LIBRARY -> WorkspaceModule.PLAYLIST
+            WorkspaceModule.MIXER -> WorkspaceModule.EQ_FX
+            WorkspaceModule.EQ_FX -> WorkspaceModule.MIXER
             else -> WorkspaceModule.PLAYLIST
         }
 
@@ -164,6 +184,9 @@ internal fun WorkspaceArea(
                 libraryBusy = libraryBusy,
                 deckAEq = deckAEq,
                 deckBEq = deckBEq,
+                mixerState = mixerState,
+                telemetry = telemetry,
+                samplePads = samplePads,
                 onSelect = { onLeftModuleChange(it) },
                 onSplit = { onRightModuleChange(reopenSecondPane(leftModule)) },
                 onClose = { onLeftModuleChange(null) },
@@ -185,6 +208,16 @@ internal fun WorkspaceArea(
                 onDeckGainChange = onDeckGainChange,
                 onDeckEqChange = onDeckEqChange,
                 onResetEq = onResetEq,
+                onDeckAVolumeChange = onDeckAVolumeChange,
+                onDeckBVolumeChange = onDeckBVolumeChange,
+                onMasterVolumeChange = onMasterVolumeChange,
+                onToggleDeckAMute = onToggleDeckAMute,
+                onToggleDeckBMute = onToggleDeckBMute,
+                onToggleMasterMute = onToggleMasterMute,
+                onSamplePadVolumeChange = onSamplePadVolumeChange,
+                onStopAllSamplePads = onStopAllSamplePads,
+                onToggleDeckEqEnabled = onToggleDeckEqEnabled,
+                onResetDeckEq = onResetDeckEq,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -199,6 +232,9 @@ internal fun WorkspaceArea(
                 libraryBusy = libraryBusy,
                 deckAEq = deckAEq,
                 deckBEq = deckBEq,
+                mixerState = mixerState,
+                telemetry = telemetry,
+                samplePads = samplePads,
                 onSelect = { onRightModuleChange(it) },
                 onSplit = { onLeftModuleChange(reopenSecondPane(rightModule)) },
                 onClose = { onRightModuleChange(null) },
@@ -220,26 +256,34 @@ internal fun WorkspaceArea(
                 onDeckGainChange = onDeckGainChange,
                 onDeckEqChange = onDeckEqChange,
                 onResetEq = onResetEq,
+                onDeckAVolumeChange = onDeckAVolumeChange,
+                onDeckBVolumeChange = onDeckBVolumeChange,
+                onMasterVolumeChange = onMasterVolumeChange,
+                onToggleDeckAMute = onToggleDeckAMute,
+                onToggleDeckBMute = onToggleDeckBMute,
+                onToggleMasterMute = onToggleMasterMute,
+                onSamplePadVolumeChange = onSamplePadVolumeChange,
+                onStopAllSamplePads = onStopAllSamplePads,
+                onToggleDeckEqEnabled = onToggleDeckEqEnabled,
+                onResetDeckEq = onResetDeckEq,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
             )
         }
         if (leftModule == null && rightModule == null) {
-            // Compact single-row collapsed dock bar returning vertical space to Decks & Central Console
+            // Authentic BPM Studio Pro bottom metallic bar: LISTS (Playlist + Archive) | MIXER (Mixer + Equalizer)
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(TempoDecksRadii.Md))
-                    .background(TempoDecksColors.PanelSurface)
-                    .border(1.dp, TempoDecksColors.PanelBorder, RoundedCornerShape(TempoDecksRadii.Md))
+                    .bpmBrushedFaceplate(cornerRadius = 5.dp)
                     .padding(horizontal = TempoDecksSpacing.Md),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (compact) "MODULES" else "ESPACE MODULAIRE REPLIÉ",
-                    color = TempoDecksColors.TextSubtle,
+                    text = if (compact) "MODULES" else "RACK INFÉRIEUR REPLIÉ",
+                    color = BpmHardwareColors.SilkscreenSubtle,
                     fontSize = metrics.microFontSp.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.5.sp,
@@ -251,8 +295,8 @@ internal fun WorkspaceArea(
                 ) {
                     val dockBtnH = if (compact) 22.dp else 26.dp
                     TempoActionButton(
-                        label = if (compact) "PLAYLIST + BIBLIO" else "PLAYLIST + BIBLIOTHÈQUE",
-                        accent = TempoDecksColors.DeckAAccent,
+                        label = if (compact) "LISTS" else "LISTS (PLAYLIST + ARCHIVE)",
+                        accent = BpmHardwareColors.LcdAmber,
                         style = TempoButtonStyle.PILL,
                         icon = TempoDecksIcons.Playlist,
                         active = true,
@@ -263,13 +307,14 @@ internal fun WorkspaceArea(
                         }
                     )
                     TempoActionButton(
-                        label = "EQ / FX",
-                        accent = TempoDecksColors.DeckBAccent,
+                        label = if (compact) "MIXER + EQ" else "MIXER + ÉGALISEUR",
+                        accent = BpmHardwareColors.LedGreen,
                         style = TempoButtonStyle.PILL,
                         icon = TempoDecksIcons.Equalizer,
                         height = dockBtnH,
                         onClick = {
-                            onLeftModuleChange(WorkspaceModule.EQ_FX)
+                            onLeftModuleChange(WorkspaceModule.MIXER)
+                            onRightModuleChange(WorkspaceModule.EQ_FX)
                         }
                     )
                 }
@@ -287,6 +332,9 @@ private fun WorkspacePane(
     libraryBusy: Boolean,
     deckAEq: DeckEqState,
     deckBEq: DeckEqState,
+    mixerState: MixerConsoleState,
+    telemetry: StudioTelemetryState,
+    samplePads: List<SamplePadConfig>,
     onSelect: (WorkspaceModule) -> Unit,
     onSplit: () -> Unit,
     onClose: () -> Unit,
@@ -308,6 +356,16 @@ private fun WorkspacePane(
     onDeckGainChange: (Int, Float) -> Unit,
     onDeckEqChange: (Int, Int, Float) -> Unit,
     onResetEq: () -> Unit,
+    onDeckAVolumeChange: (Float) -> Unit,
+    onDeckBVolumeChange: (Float) -> Unit,
+    onMasterVolumeChange: (Float) -> Unit,
+    onToggleDeckAMute: () -> Unit,
+    onToggleDeckBMute: () -> Unit,
+    onToggleMasterMute: () -> Unit,
+    onSamplePadVolumeChange: (Int, Float) -> Unit,
+    onStopAllSamplePads: () -> Unit,
+    onToggleDeckEqEnabled: (Int) -> Unit,
+    onResetDeckEq: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
@@ -324,17 +382,13 @@ private fun WorkspacePane(
     }
 
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(TempoDecksRadii.Lg))
-            .background(TempoDecksColors.PanelSurface)
-            .border(1.dp, TempoDecksColors.PanelBorder, RoundedCornerShape(TempoDecksRadii.Lg))
+        modifier = modifier.bpmBrushedFaceplate(cornerRadius = 6.dp)
     ) {
-        // Subtle module color strip
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(2.dp)
-                .background(moduleAccent.copy(alpha = 0.45f))
+                .background(moduleAccent.copy(alpha = 0.65f))
         )
 
         Column(
@@ -501,21 +555,33 @@ private fun WorkspacePane(
                         onExportPlaylist = onExportActivePlaylist,
                         onImportPlaylist = onImportPlaylistJson
                     )
-                    WorkspaceModule.EQ_FX -> Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        MixerEqMatrix(
-                            deckAEq = deckAEq,
-                            deckBEq = deckBEq,
-                            compact = compact,
-                            onDeckGainChange = onDeckGainChange,
-                            onDeckEqChange = onDeckEqChange,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                    WorkspaceModule.MIXER -> BpmStudioMixerRack(
+                        state = mixerState,
+                        telemetry = telemetry,
+                        samplePads = samplePads,
+                        compact = compact,
+                        onDeckAVolumeChange = onDeckAVolumeChange,
+                        onDeckBVolumeChange = onDeckBVolumeChange,
+                        onMasterVolumeChange = onMasterVolumeChange,
+                        onToggleDeckAMute = onToggleDeckAMute,
+                        onToggleDeckBMute = onToggleDeckBMute,
+                        onToggleMasterMute = onToggleMasterMute,
+                        onDeckGainChange = onDeckGainChange,
+                        onSamplePadVolumeChange = onSamplePadVolumeChange,
+                        onStopAllSamplePads = onStopAllSamplePads,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    WorkspaceModule.EQ_FX -> BpmStudioEqualizerRack(
+                        deckAEq = deckAEq,
+                        deckBEq = deckBEq,
+                        telemetry = telemetry,
+                        compact = compact,
+                        onDeckGainChange = onDeckGainChange,
+                        onDeckEqChange = onDeckEqChange,
+                        onToggleDeckEqEnabled = onToggleDeckEqEnabled,
+                        onResetDeckEq = onResetDeckEq,
+                        modifier = Modifier.fillMaxSize()
+                    )
                     else -> ModuleRoadmapCard(module = module)
                 }
             }
@@ -1221,8 +1287,8 @@ private fun LibraryTrackRow(
             .background(
                 when {
                     !track.available -> TempoDecksColors.UnavailableRowBg
-                    even -> TempoDecksColors.PanelElevated
-                    else -> TempoDecksColors.RowAltBg
+                    even -> BpmHardwareColors.ListRowEven
+                    else -> BpmHardwareColors.ListRowOdd
                 }
             )
             .border(

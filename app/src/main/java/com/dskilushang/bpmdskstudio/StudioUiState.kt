@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareMath
 import java.util.Locale
 
 /**
@@ -20,23 +21,25 @@ internal data class DeckTrackMetadata(
     val format: String? = null,
     val durationSeconds: Double? = null
 ) {
-    fun displayArtist(): String = artist?.takeIf { it.isNotBlank() } ?: ""
+    fun displayArtist(): String = BpmHardwareMath.sanitizeMetadataText(artist) ?: ""
     fun displayBpm(): String = DjConsoleMath.formatOptionalBpm(bpm)
-    fun displayFormat(): String = format?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT) ?: ""
+    fun displayFormat(): String = BpmHardwareMath.sanitizeMetadataText(format)?.uppercase(Locale.ROOT) ?: ""
 
     companion object {
         fun fromLibraryTrack(track: LibraryTrack, fallbackTitle: String? = null, fallbackDuration: Float? = null): DeckTrackMetadata {
-            val resolvedTitle = fallbackTitle?.takeIf { it.isNotBlank() }
-                ?: track.title.ifBlank { track.fileName.ifBlank { "Piste audio" } }
+            val resolvedTitle = BpmHardwareMath.sanitizeMetadataText(fallbackTitle)
+                ?: BpmHardwareMath.sanitizeMetadataText(track.title)
+                ?: BpmHardwareMath.sanitizeMetadataText(track.fileName)
+                ?: "Piste audio"
             val resolvedDuration = track.durationSeconds
                 ?: fallbackDuration?.takeIf { it > 0f }?.toDouble()
             return DeckTrackMetadata(
                 uri = track.uri,
                 title = resolvedTitle,
-                artist = track.artist?.takeIf { it.isNotBlank() },
-                album = track.album?.takeIf { it.isNotBlank() },
+                artist = BpmHardwareMath.sanitizeMetadataText(track.artist),
+                album = BpmHardwareMath.sanitizeMetadataText(track.album),
                 bpm = track.bpm?.takeIf { it in 40.0..250.0 },
-                format = track.format?.takeIf { it.isNotBlank() },
+                format = BpmHardwareMath.sanitizeMetadataText(track.format),
                 durationSeconds = resolvedDuration
             )
         }
@@ -199,13 +202,14 @@ internal data class DeckUiState(
 }
 
 /**
- * 3-band EQ + input trim state per Deck.
+ * 3-band EQ + input trim state per Deck, with authentic BPM Studio Pro ON/bypass switch.
  */
 internal data class DeckEqState(
     val gainDb: Float = 0f,
     val highDb: Float = 0f,
     val midDb: Float = 0f,
-    val lowDb: Float = 0f
+    val lowDb: Float = 0f,
+    val enabled: Boolean = true
 )
 
 /**
@@ -217,6 +221,9 @@ internal data class MixerConsoleState(
     val deckAVolume: Float = 0.85f,
     val deckBVolume: Float = 0.85f,
     val masterVolume: Float = 0.85f,
+    val deckAMuted: Boolean = false,
+    val deckBMuted: Boolean = false,
+    val masterMuted: Boolean = false,
     val crossfader: Float = 0.5f,
     val fadeCurve: AutoFadeCurve = AutoFadeCurve.CONSTANT_POWER,
     val fadeDirection: AutoFadeDirection = AutoFadeDirection.A_TO_B,

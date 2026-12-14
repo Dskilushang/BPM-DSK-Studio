@@ -38,12 +38,14 @@ import com.dskilushang.bpmdskstudio.diagnostics.DiagnosticJournal
 import com.dskilushang.bpmdskstudio.ui.components.TempoActionButton
 import com.dskilushang.bpmdskstudio.ui.components.TempoButtonStyle
 import com.dskilushang.bpmdskstudio.ui.components.TempoStatusBadge
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareColors
 import com.dskilushang.bpmdskstudio.ui.theme.ConsoleResponsiveCalculator
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksIcons
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksRadii
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksSpacing
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksTheme
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBrushedFaceplate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1113,12 +1115,38 @@ private fun DeckStudioScreen(
             1 -> copy(midDb = clamped)
             else -> copy(highDb = clamped)
         }
+        val targetEq = if (deckIndex == 0) mixerState.deckAEq.withBand() else mixerState.deckBEq.withBand()
         mixerState = if (deckIndex == 0) {
-            mixerState.copy(deckAEq = mixerState.deckAEq.withBand())
+            mixerState.copy(deckAEq = targetEq)
         } else {
-            mixerState.copy(deckBEq = mixerState.deckBEq.withBand())
+            mixerState.copy(deckBEq = targetEq)
         }
-        if (engineReady) AudioBridge.nativeSetDeckEq(deckIndex, band, clamped)
+        if (engineReady && targetEq.enabled) AudioBridge.nativeSetDeckEq(deckIndex, band, clamped)
+    }
+
+    fun handleToggleDeckEqEnabled(deckIndex: Int) {
+        val current = if (deckIndex == 0) mixerState.deckAEq else mixerState.deckBEq
+        val next = current.copy(enabled = !current.enabled)
+        mixerState = if (deckIndex == 0) mixerState.copy(deckAEq = next) else mixerState.copy(deckBEq = next)
+        if (engineReady) {
+            AudioBridge.nativeSetDeckEq(deckIndex, 0, if (next.enabled) next.lowDb else 0f)
+            AudioBridge.nativeSetDeckEq(deckIndex, 1, if (next.enabled) next.midDb else 0f)
+            AudioBridge.nativeSetDeckEq(deckIndex, 2, if (next.enabled) next.highDb else 0f)
+        }
+        status = "Égaliseur Player ${if (deckIndex == 0) "A" else "B"} : ${if (next.enabled) "ON" else "BYPASS"}."
+    }
+
+    fun handleResetDeckEq(deckIndex: Int) {
+        mixerState = if (deckIndex == 0) {
+            mixerState.copy(deckAEq = DeckEqState())
+        } else {
+            mixerState.copy(deckBEq = DeckEqState())
+        }
+        if (engineReady) {
+            AudioBridge.nativeSetDeckGainDb(deckIndex, 0f)
+            for (band in 0..2) AudioBridge.nativeSetDeckEq(deckIndex, band, 0f)
+        }
+        status = "EQ Player ${if (deckIndex == 0) "A" else "B"} réinitialisé à 0 dB."
     }
 
     fun handleResetEq() {
@@ -1132,9 +1160,31 @@ private fun DeckStudioScreen(
         status = "EQ & Gain réinitialisés à 0 dB."
     }
 
+    fun handleToggleDeckMute(deckIndex: Int) {
+        if (deckIndex == 0) {
+            val nextMuted = !mixerState.deckAMuted
+            mixerState = mixerState.copy(deckAMuted = nextMuted)
+            if (engineReady) AudioBridge.nativeSetDeckVolume(0, if (nextMuted) 0f else mixerState.deckAVolume)
+            status = "Player A : ${if (nextMuted) "MUTE" else "ACTIF"}."
+        } else {
+            val nextMuted = !mixerState.deckBMuted
+            mixerState = mixerState.copy(deckBMuted = nextMuted)
+            if (engineReady) AudioBridge.nativeSetDeckVolume(1, if (nextMuted) 0f else mixerState.deckBVolume)
+            status = "Player B : ${if (nextMuted) "MUTE" else "ACTIF"}."
+        }
+    }
+
+    fun handleToggleMasterMute() {
+        val nextMuted = !mixerState.masterMuted
+        mixerState = mixerState.copy(masterMuted = nextMuted)
+        if (engineReady) AudioBridge.nativeSetMasterVolume(if (nextMuted) 0f else mixerState.masterVolume)
+        status = "Master : ${if (nextMuted) "MUTE" else "ACTIF"}."
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .background(BpmHardwareColors.ChassisBg)
             .safeDrawingPadding()
     ) {
         val metrics = remember(maxWidth, maxHeight) {
@@ -1154,30 +1204,29 @@ private fun DeckStudioScreen(
                     ),
                 verticalArrangement = Arrangement.spacedBy(metrics.sectionGapDp.dp)
             ) {
-            // Top Console Header (Tempo Decks Pro Bar)
+            // Top Console Header (Authentic BPM Studio Pro Brushed Titanium Bar)
+            val isMixerRackOpen = leftModule == WorkspaceModule.MIXER && rightModule == WorkspaceModule.EQ_FX
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(metrics.topBarHeightDp.dp)
-                    .clip(RoundedCornerShape(TempoDecksRadii.Md))
-                    .background(TempoDecksColors.PanelSurface)
-                    .border(1.dp, TempoDecksColors.PanelBorder, RoundedCornerShape(TempoDecksRadii.Md))
+                    .bpmBrushedFaceplate(cornerRadius = 5.dp)
                     .padding(horizontal = TempoDecksSpacing.Md),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Sm)
             ) {
                 Text(
                     text = if (compact) "BPM-DSK PRO" else "BPM-DSK STUDIO PRO",
-                    color = TempoDecksColors.DeckAAccent,
+                    color = BpmHardwareColors.LcdAmber,
                     fontSize = if (compact) 11.sp else metrics.titleFontSp.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 0.6.sp,
+                    letterSpacing = 0.7.sp,
                     maxLines = 1
                 )
-                Box(Modifier.width(1.dp).height(16.dp).background(TempoDecksColors.PanelBorder))
+                Box(Modifier.width(1.dp).height(16.dp).background(BpmHardwareColors.RimSilver.copy(alpha = 0.55f)))
                 Text(
                     text = status,
-                    color = TempoDecksColors.TextSecondary,
+                    color = BpmHardwareColors.SilkscreenText,
                     fontSize = metrics.microFontSp.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1186,20 +1235,39 @@ private fun DeckStudioScreen(
                 if (metrics.showEngineVersionInTopBar) {
                     Text(
                         text = engineVersion,
-                        color = TempoDecksColors.TextHint,
+                        color = BpmHardwareColors.SilkscreenSubtle,
                         fontSize = metrics.microFontSp.sp,
                         maxLines = 1
                     )
                 }
+                // Authentic BPM Studio Pro 1-tap MIXER / LISTS hardware switcher
+                TempoActionButton(
+                    label = if (isMixerRackOpen) "LISTS" else "MIXER",
+                    accent = if (isMixerRackOpen) BpmHardwareColors.LcdAmber else BpmHardwareColors.LedGreen,
+                    style = TempoButtonStyle.PILL,
+                    icon = if (isMixerRackOpen) TempoDecksIcons.Playlist else TempoDecksIcons.Equalizer,
+                    active = isMixerRackOpen,
+                    height = topBtnHeight,
+                    horizontalPadding = if (compact) 5.dp else 7.dp,
+                    onClick = {
+                        if (isMixerRackOpen) {
+                            leftModule = WorkspaceModule.PLAYLIST
+                            rightModule = WorkspaceModule.LIBRARY
+                        } else {
+                            leftModule = WorkspaceModule.MIXER
+                            rightModule = WorkspaceModule.EQ_FX
+                        }
+                    }
+                )
                 Box {
                     TempoActionButton(
                         label = "MÉDIA",
-                        accent = TempoDecksColors.DeckAAccent,
+                        accent = BpmHardwareColors.LcdAmber,
                         style = TempoButtonStyle.PILL,
                         icon = TempoDecksIcons.Playlist,
                         active = leftModule != null || rightModule != null,
                         height = topBtnHeight,
-                        horizontalPadding = if (compact) 6.dp else 8.dp,
+                        horizontalPadding = if (compact) 5.dp else 7.dp,
                         onClick = { mediaMenuOpen = true }
                     )
                     DropdownMenu(
@@ -1208,24 +1276,32 @@ private fun DeckStudioScreen(
                         modifier = Modifier.background(TempoDecksColors.PanelElevated)
                     ) {
                         DropdownMenuItem(
-                            leadingIcon = { Icon(TempoDecksIcons.Playlist, contentDescription = null, tint = TempoDecksColors.DeckAAccent, modifier = Modifier.size(16.dp)) },
-                            text = { Text("Playlist (Multi-Playlists)", color = TempoDecksColors.DeckAAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                            leadingIcon = { Icon(TempoDecksIcons.Playlist, contentDescription = null, tint = BpmHardwareColors.LcdAmber, modifier = Modifier.size(16.dp)) },
+                            text = { Text("Playlist (Multi-Playlists)", color = BpmHardwareColors.LcdAmber, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
                             onClick = {
                                 openModuleInWorkspace(WorkspaceModule.PLAYLIST)
                                 mediaMenuOpen = false
                             }
                         )
                         DropdownMenuItem(
-                            leadingIcon = { Icon(TempoDecksIcons.Library, contentDescription = null, tint = TempoDecksColors.DeckBAccent, modifier = Modifier.size(16.dp)) },
-                            text = { Text("Bibliothèque musicale", color = TempoDecksColors.DeckBAccent, fontSize = 12.sp) },
+                            leadingIcon = { Icon(TempoDecksIcons.Library, contentDescription = null, tint = BpmHardwareColors.LcdCurveCyan, modifier = Modifier.size(16.dp)) },
+                            text = { Text("Bibliothèque musicale", color = BpmHardwareColors.LcdCurveCyan, fontSize = 12.sp) },
                             onClick = {
                                 openModuleInWorkspace(WorkspaceModule.LIBRARY)
                                 mediaMenuOpen = false
                             }
                         )
                         DropdownMenuItem(
-                            leadingIcon = { Icon(TempoDecksIcons.Equalizer, contentDescription = null, tint = TempoDecksColors.TextPrimary, modifier = Modifier.size(16.dp)) },
-                            text = { Text("Égaliseur / Gain (EQ)", color = TempoDecksColors.TextPrimary, fontSize = 12.sp) },
+                            leadingIcon = { Icon(TempoDecksIcons.Equalizer, contentDescription = null, tint = BpmHardwareColors.LedGreen, modifier = Modifier.size(16.dp)) },
+                            text = { Text("Mixer (Canaux A/B, Sampler, Master)", color = BpmHardwareColors.LedGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                            onClick = {
+                                openModuleInWorkspace(WorkspaceModule.MIXER)
+                                mediaMenuOpen = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(TempoDecksIcons.Equalizer, contentDescription = null, tint = BpmHardwareColors.LcdDigits, modifier = Modifier.size(16.dp)) },
+                            text = { Text("Égaliseur graphique (EQ)", color = BpmHardwareColors.LcdDigits, fontSize = 12.sp) },
                             onClick = {
                                 openModuleInWorkspace(WorkspaceModule.EQ_FX)
                                 mediaMenuOpen = false
@@ -1236,12 +1312,12 @@ private fun DeckStudioScreen(
                 Box {
                     TempoActionButton(
                         label = if (compact) "VUE" else "FENÊTRES",
-                        accent = TempoDecksColors.TextMuted,
+                        accent = BpmHardwareColors.SilkscreenText,
                         style = TempoButtonStyle.PILL,
                         icon = TempoDecksIcons.LayoutSplit,
                         active = !workspaceOpen,
                         height = topBtnHeight,
-                        horizontalPadding = if (compact) 6.dp else 8.dp,
+                        horizontalPadding = if (compact) 5.dp else 7.dp,
                         onClick = { windowMenuOpen = true }
                     )
                     DropdownMenu(
@@ -1250,7 +1326,7 @@ private fun DeckStudioScreen(
                         modifier = Modifier.background(TempoDecksColors.PanelElevated)
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Disposition initiale (Playlist + Biblio)", color = TempoDecksColors.DeckAAccent, fontSize = 12.sp) },
+                            text = { Text("Vue LISTS (Playlist + Bibliothèque)", color = BpmHardwareColors.LcdAmber, fontSize = 12.sp) },
                             onClick = {
                                 leftModule = WorkspaceModule.PLAYLIST
                                 rightModule = WorkspaceModule.LIBRARY
@@ -1258,7 +1334,15 @@ private fun DeckStudioScreen(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Playlist + EQ / FX", color = TempoDecksColors.DeckBAccent, fontSize = 12.sp) },
+                            text = { Text("Vue MIXER (Mixer + Égaliseur)", color = BpmHardwareColors.LedGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                            onClick = {
+                                leftModule = WorkspaceModule.MIXER
+                                rightModule = WorkspaceModule.EQ_FX
+                                windowMenuOpen = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Playlist + Égaliseur", color = BpmHardwareColors.LcdCurveCyan, fontSize = 12.sp) },
                             onClick = {
                                 leftModule = WorkspaceModule.PLAYLIST
                                 rightModule = WorkspaceModule.EQ_FX
@@ -1328,7 +1412,8 @@ private fun DeckStudioScreen(
                     title = "PLAYER A",
                     state = deckA,
                     positionProvider = { telemetry.deckAPositionSeconds },
-                    accent = TempoDecksColors.DeckAAccent,
+                    levelProvider = { if (mixerState.deckAMuted) 0f else telemetry.deckALevel },
+                    accent = BpmHardwareColors.LcdAmber,
                     hasPlaylistTracks = hasAvailablePlaylistTracks,
                     workspaceOpen = workspaceOpen,
                     onSeek = { value -> handleDeckSeek(0, value) },
@@ -1367,17 +1452,22 @@ private fun DeckStudioScreen(
                     compact = compact,
                     workspaceOpen = workspaceOpen,
                     onDeckAVolumeChange = { v ->
-                        mixerState = mixerState.copy(deckAVolume = v)
+                        mixerState = mixerState.copy(deckAVolume = v, deckAMuted = false)
                         if (engineReady) AudioBridge.nativeSetDeckVolume(0, v)
                     },
                     onDeckBVolumeChange = { v ->
-                        mixerState = mixerState.copy(deckBVolume = v)
+                        mixerState = mixerState.copy(deckBVolume = v, deckBMuted = false)
                         if (engineReady) AudioBridge.nativeSetDeckVolume(1, v)
                     },
                     onMasterVolumeChange = { v ->
-                        mixerState = mixerState.copy(masterVolume = v)
+                        mixerState = mixerState.copy(masterVolume = v, masterMuted = false)
                         if (engineReady) AudioBridge.nativeSetMasterVolume(v)
                     },
+                    onToggleDeckAMute = { handleToggleDeckMute(0) },
+                    onToggleDeckBMute = { handleToggleDeckMute(1) },
+                    onToggleMasterMute = { handleToggleMasterMute() },
+                    onToggleDeckEqEnabled = { deck -> handleToggleDeckEqEnabled(deck) },
+                    onResetDeckEq = { deck -> handleResetDeckEq(deck) },
                     onCrossfaderChange = { x ->
                         val (gA, gB) = DjConsoleMath.evaluateFadeCurve(mixerState.fadeCurve, x)
                         telemetry.updateFadeTelemetry(crossfader = x, progress = 0f, gainA = gA, gainB = gB)
@@ -1432,7 +1522,8 @@ private fun DeckStudioScreen(
                     title = "PLAYER B",
                     state = deckB,
                     positionProvider = { telemetry.deckBPositionSeconds },
-                    accent = TempoDecksColors.DeckBAccent,
+                    levelProvider = { if (mixerState.deckBMuted) 0f else telemetry.deckBLevel },
+                    accent = BpmHardwareColors.LcdCurveCyan,
                     hasPlaylistTracks = hasAvailablePlaylistTracks,
                     workspaceOpen = workspaceOpen,
                     onSeek = { value -> handleDeckSeek(1, value) },
@@ -1556,6 +1647,28 @@ private fun DeckStudioScreen(
                 onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
                 onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },
                 onResetEq = { handleResetEq() },
+                mixerState = mixerState,
+                telemetry = telemetry,
+                samplePads = samplePads,
+                onDeckAVolumeChange = { v ->
+                    mixerState = mixerState.copy(deckAVolume = v, deckAMuted = false)
+                    if (engineReady) AudioBridge.nativeSetDeckVolume(0, v)
+                },
+                onDeckBVolumeChange = { v ->
+                    mixerState = mixerState.copy(deckBVolume = v, deckBMuted = false)
+                    if (engineReady) AudioBridge.nativeSetDeckVolume(1, v)
+                },
+                onMasterVolumeChange = { v ->
+                    mixerState = mixerState.copy(masterVolume = v, masterMuted = false)
+                    if (engineReady) AudioBridge.nativeSetMasterVolume(v)
+                },
+                onToggleDeckAMute = { handleToggleDeckMute(0) },
+                onToggleDeckBMute = { handleToggleDeckMute(1) },
+                onToggleMasterMute = { handleToggleMasterMute() },
+                onSamplePadVolumeChange = { padIdx, vol -> setSamplePadVolume(padIdx, vol) },
+                onStopAllSamplePads = { stopAllSamplePads() },
+                onToggleDeckEqEnabled = { deck -> handleToggleDeckEqEnabled(deck) },
+                onResetDeckEq = { deck -> handleResetDeckEq(deck) },
                 modifier = if (workspaceOpen) {
                     Modifier.weight(metrics.lowerWorkspaceWeightOpen)
                 } else {

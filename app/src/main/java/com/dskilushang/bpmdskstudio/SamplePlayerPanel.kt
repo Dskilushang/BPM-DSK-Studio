@@ -4,19 +4,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -42,11 +43,11 @@ import androidx.compose.ui.unit.sp
 import com.dskilushang.bpmdskstudio.ui.components.TempoActionButton
 import com.dskilushang.bpmdskstudio.ui.components.TempoButtonStyle
 import com.dskilushang.bpmdskstudio.ui.components.TempoHorizontalSlider
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareColors
 import com.dskilushang.bpmdskstudio.ui.theme.LocalConsoleMetrics
-import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksIcons
-import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksRadii
-import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksSpacing
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBeveledKeycap
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBrushedFaceplate
 import kotlin.math.roundToInt
 
 /**
@@ -70,15 +71,13 @@ internal object BpmSamplePlayerLayout {
 }
 
 /**
- * Single primary 9-pad Sample Player hosted in the center console between PLAYER A and PLAYER B,
- * matching BPM Studio Pro's exact functional architecture:
- * - 3x3 numeric pad grid in exact order 7-8-9 / 4-5-6 / 1-2-3
- * - Transport strip directly below the pad grid (<, Eject/Load, Play/Hold, Stop, Clear)
- * - VOLUME slider (selected pad independent volume persisted via SamplePadStore & JUCE DSP)
- * - PITCH slider (strictly disabled until native sample pitch DSP exists)
+ * Module 2 — Authentic ALCATECH BPM Studio Pro Central 9-Pad SAMPLE PLAYER.
  *
- * Preserves all 9 JUCE DSP pads, simultaneous multi-trigger playback, ONE_SHOT / HOLD / LOOP
- * modes, independent volumes, and SAF persistence without any duplicate competing UI.
+ * - Brushed Silver/Titanium faceplate with top status LED
+ * - 3x3 3D beveled numeric pad grid in exact order 7-8-9 / 4-5-6 / 1-2-3
+ * - Transport strip directly below pads (<, Eject/Load, Play/Hold, Stop, Clear)
+ * - Calibrated horizontal VOLUME fader (real per-pad JUCE DSP volume & SAF persistence)
+ * - Calibrated horizontal PITCH fader (strictly disabled until native sample pitch DSP exists)
  */
 @Composable
 internal fun CentralSamplePlayerPanel(
@@ -100,10 +99,11 @@ internal fun CentralSamplePlayerPanel(
     var selectedPadIndex by remember { mutableIntStateOf(0) }
     val selected = normalized[selectedPadIndex.coerceIn(0, SamplePadEngineMath.PAD_COUNT - 1)]
     val playingCount = normalized.count { it.playing }
+    val loadedCount = normalized.count { it.hasAssignedSample && it.available }
     val selectedModeAccent = when (selected.triggerMode) {
-        SampleTriggerMode.ONE_SHOT -> TempoDecksColors.DeckAAccent
-        SampleTriggerMode.HOLD -> TempoDecksColors.DeckBAccent
-        SampleTriggerMode.LOOP -> TempoDecksColors.SuccessAccent
+        SampleTriggerMode.ONE_SHOT -> BpmHardwareColors.LcdAmber
+        SampleTriggerMode.HOLD -> BpmHardwareColors.LcdCurveCyan
+        SampleTriggerMode.LOOP -> BpmHardwareColors.LedGreen
     }
     val canPlaySelected = selected.hasAssignedSample && selected.available
     val transportH = if (dense) 17.dp else if (compact) 21.dp else 24.dp
@@ -113,35 +113,44 @@ internal fun CentralSamplePlayerPanel(
         modifier = modifier
             .testTag("central_sample_player")
             .fillMaxWidth()
-            .clip(RoundedCornerShape(TempoDecksRadii.Md))
-            .background(TempoDecksColors.PanelElevated.copy(alpha = 0.72f))
-            .border(
-                width = 1.dp,
-                color = if (playingCount > 0) TempoDecksColors.SuccessAccent.copy(alpha = 0.65f) else TempoDecksColors.PanelBorder,
-                shape = RoundedCornerShape(TempoDecksRadii.Md)
+            .bpmBrushedFaceplate(
+                cornerRadius = 5.dp,
+                activeAccent = if (playingCount > 0) BpmHardwareColors.LedGreen.copy(alpha = 0.78f) else null
             )
             .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = if (dense) 2.dp else 4.dp),
         verticalArrangement = Arrangement.spacedBy(if (dense) 2.dp else 3.dp)
     ) {
-        // Header: SAMPLE PLAYER + Selected Pad Info + Mode Cycle + Stop All
-        // In dense phone mode (workspace open), the top PADS tab labels the panel so the 3x3 pad grid keeps full height.
         if (!dense) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                // Authentic BPM Studio Pro top status LED
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                playingCount > 0 -> BpmHardwareColors.LedGreen
+                                loadedCount > 0 -> BpmHardwareColors.LedAmber
+                                else -> BpmHardwareColors.LedOff
+                            }
+                        )
+                        .border(0.6.dp, BpmHardwareColors.RimDark, CircleShape)
+                )
                 Text(
                     text = "SAMPLE PLAYER",
-                    color = TempoDecksColors.TextPrimary,
+                    color = BpmHardwareColors.SilkscreenText,
                     fontSize = metrics.microFontSp.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 0.4.sp,
+                    letterSpacing = 0.5.sp,
                     maxLines = 1
                 )
                 Text(
                     text = "P${selected.padIndex + 1}·${selected.displayName()}",
-                    color = if (selected.playing) TempoDecksColors.SuccessAccent else TempoDecksColors.TextSubtle,
+                    color = if (selected.playing) BpmHardwareColors.LedGreen else BpmHardwareColors.SilkscreenSubtle,
                     fontSize = metrics.microFontSp.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -160,7 +169,7 @@ internal fun CentralSamplePlayerPanel(
                 if (playingCount > 0) {
                     TempoActionButton(
                         label = "ALL■",
-                        accent = TempoDecksColors.DangerAccent,
+                        accent = BpmHardwareColors.LedRed,
                         style = TempoButtonStyle.PILL,
                         active = true,
                         height = 20.dp,
@@ -172,7 +181,7 @@ internal fun CentralSamplePlayerPanel(
             }
         }
 
-        // Authentic BPM Studio Pro 3 x 3 Numeric Pad Grid: 7-8-9 / 4-5-6 / 1-2-3
+        // Authentic BPM Studio Pro 3 x 3 3D Beveled Numeric Keypad: 7-8-9 / 4-5-6 / 1-2-3
         Column(
             modifier = Modifier
                 .testTag("sample_pad_grid")
@@ -211,7 +220,7 @@ internal fun CentralSamplePlayerPanel(
             }
         }
 
-        // Transport Strip Directly Below the 3x3 Pad Grid (<, Eject/Load, Play/Hold, Stop, Clear)
+        // Transport Strip Directly Below the 3x3 Keypad (<, Eject/Load, Play/Hold, Stop, Clear)
         Row(
             modifier = Modifier
                 .testTag("sample_transport_row")
@@ -222,7 +231,7 @@ internal fun CentralSamplePlayerPanel(
             SampleTransportKey(
                 icon = TempoDecksIcons.ArrowLeft,
                 contentDescription = "Pad précédent",
-                accent = TempoDecksColors.DeckAAccent,
+                accent = BpmHardwareColors.LcdAmber,
                 enabled = true,
                 height = transportH,
                 onClick = { selectedPadIndex = BpmSamplePlayerLayout.previousPadIndex(selectedPadIndex) },
@@ -233,7 +242,7 @@ internal fun CentralSamplePlayerPanel(
             SampleTransportKey(
                 icon = TempoDecksIcons.Eject,
                 contentDescription = "Charger un échantillon dans Pad ${selected.padIndex + 1}",
-                accent = TempoDecksColors.DeckAAccent,
+                accent = BpmHardwareColors.LcdAmber,
                 enabled = true,
                 height = transportH,
                 onClick = { onLoadPad(selected.padIndex) },
@@ -241,7 +250,7 @@ internal fun CentralSamplePlayerPanel(
                     .testTag("sample_eject")
                     .weight(1f)
             )
-            // Tactile Play / Hold trigger for selected pad
+            // Tactile 3D Play / Hold trigger for selected pad
             val latestSelected by rememberUpdatedState(selected)
             val latestTrigger by rememberUpdatedState(onTriggerPad)
             val latestRelease by rememberUpdatedState(onReleasePad)
@@ -250,19 +259,25 @@ internal fun CentralSamplePlayerPanel(
                     .testTag("sample_play")
                     .weight(1.1f)
                     .height(transportH)
-                    .clip(RoundedCornerShape(TempoDecksRadii.Xs))
-                    .background(
-                        if (canPlaySelected) {
-                            if (selected.playing) TempoDecksColors.SuccessAccent.copy(alpha = 0.28f)
-                            else TempoDecksColors.SuccessAccent.copy(alpha = 0.16f)
+                    .bpmBeveledKeycap(
+                        topColor = if (canPlaySelected) {
+                            if (selected.playing) BpmHardwareColors.PlayGreenTop else lerp(BpmHardwareColors.KeySilverTop, BpmHardwareColors.LedGreen, 0.30f)
                         } else {
-                            TempoDecksColors.ControlDisabledBg
-                        }
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = if (canPlaySelected) TempoDecksColors.SuccessAccent else TempoDecksColors.ControlDisabledBorder,
-                        shape = RoundedCornerShape(TempoDecksRadii.Xs)
+                            BpmHardwareColors.KeyDisabledTop
+                        },
+                        midColor = if (canPlaySelected) {
+                            if (selected.playing) BpmHardwareColors.PlayGreenMid else lerp(BpmHardwareColors.KeySilverMid, BpmHardwareColors.LedGreen, 0.22f)
+                        } else {
+                            BpmHardwareColors.KeyDisabledTop
+                        },
+                        bottomColor = if (canPlaySelected) {
+                            if (selected.playing) BpmHardwareColors.PlayGreenBottom else BpmHardwareColors.KeySilverBottom
+                        } else {
+                            BpmHardwareColors.KeyDisabledBottom
+                        },
+                        borderColor = if (canPlaySelected) BpmHardwareColors.LedGreen else BpmHardwareColors.RimDark,
+                        cornerRadius = 3.dp,
+                        enabled = canPlaySelected
                     )
                     .pointerInput(selected.padIndex, canPlaySelected) {
                         detectTapGestures(
@@ -283,14 +298,14 @@ internal fun CentralSamplePlayerPanel(
                 Icon(
                     imageVector = TempoDecksIcons.Play,
                     contentDescription = "Lire Pad ${selected.padIndex + 1}",
-                    tint = if (canPlaySelected) TempoDecksColors.SuccessAccent else TempoDecksColors.TextDisabled,
+                    tint = if (canPlaySelected) Color.White else BpmHardwareColors.SilkscreenDisabled,
                     modifier = Modifier.size(12.dp)
                 )
             }
             SampleTransportKey(
                 icon = TempoDecksIcons.Stop,
                 contentDescription = "Arrêter Pad ${selected.padIndex + 1}",
-                accent = TempoDecksColors.DangerAccent,
+                accent = BpmHardwareColors.LedRed,
                 enabled = selected.playing || playingCount > 0,
                 height = transportH,
                 onClick = {
@@ -303,7 +318,7 @@ internal fun CentralSamplePlayerPanel(
             SampleTransportKey(
                 icon = TempoDecksIcons.Close,
                 contentDescription = "Vider Pad ${selected.padIndex + 1}",
-                accent = TempoDecksColors.TextMuted,
+                accent = BpmHardwareColors.SilkscreenText,
                 enabled = selected.hasAssignedSample,
                 height = transportH,
                 onClick = { onClearPad(selected.padIndex) },
@@ -326,7 +341,6 @@ internal fun CentralSamplePlayerPanel(
         }
 
         if (dense) {
-            // Single compact row combining real VOLUME + disabled PITCH so the 3x3 pad grid stays generous on Z2453
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -341,7 +355,7 @@ internal fun CentralSamplePlayerPanel(
                 ) {
                     Text(
                         text = "VOL",
-                        color = TempoDecksColors.TextSubtle,
+                        color = BpmHardwareColors.SilkscreenSubtle,
                         fontSize = metrics.microFontSp.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
@@ -349,8 +363,9 @@ internal fun CentralSamplePlayerPanel(
                     TempoHorizontalSlider(
                         valueProvider = { selected.volume },
                         valueRange = 0f..1f,
-                        accent = if (selected.playing) TempoDecksColors.SuccessAccent else TempoDecksColors.DeckBAccent,
+                        accent = if (selected.playing) BpmHardwareColors.LedGreen else BpmHardwareColors.LcdCurveBlue,
                         resetValue = SamplePadEngineMath.DEFAULT_PAD_VOLUME,
+                        showTicks = true,
                         onValueChange = { onVolumeChange(selected.padIndex, it) },
                         modifier = Modifier
                             .weight(1f)
@@ -366,7 +381,7 @@ internal fun CentralSamplePlayerPanel(
                 ) {
                     Text(
                         text = "PTC",
-                        color = TempoDecksColors.TextDisabled,
+                        color = BpmHardwareColors.SilkscreenDisabled,
                         fontSize = metrics.microFontSp.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
@@ -374,9 +389,10 @@ internal fun CentralSamplePlayerPanel(
                     TempoHorizontalSlider(
                         valueProvider = { 0f },
                         valueRange = -1f..1f,
-                        accent = TempoDecksColors.TextDisabled,
+                        accent = BpmHardwareColors.SilkscreenDisabled,
                         centerMark = 0f,
                         enabled = false,
+                        showTicks = true,
                         onValueChange = {},
                         modifier = Modifier
                             .weight(1f)
@@ -385,7 +401,7 @@ internal fun CentralSamplePlayerPanel(
                 }
             }
         } else {
-            // VOLUME Slider (Real independent per-pad JUCE DSP volume)
+            // Calibrated Horizontal VOLUME Slider (-Inf · dB · +0)
             Row(
                 modifier = Modifier
                     .testTag("sample_volume_row")
@@ -395,7 +411,7 @@ internal fun CentralSamplePlayerPanel(
             ) {
                 Text(
                     text = "VOL",
-                    color = TempoDecksColors.TextSubtle,
+                    color = BpmHardwareColors.SilkscreenSubtle,
                     fontSize = metrics.microFontSp.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.width(24.dp),
@@ -404,8 +420,9 @@ internal fun CentralSamplePlayerPanel(
                 TempoHorizontalSlider(
                     valueProvider = { selected.volume },
                     valueRange = 0f..1f,
-                    accent = if (selected.playing) TempoDecksColors.SuccessAccent else TempoDecksColors.DeckBAccent,
+                    accent = if (selected.playing) BpmHardwareColors.LedGreen else BpmHardwareColors.LcdCurveBlue,
                     resetValue = SamplePadEngineMath.DEFAULT_PAD_VOLUME,
+                    showTicks = true,
                     onValueChange = { onVolumeChange(selected.padIndex, it) },
                     modifier = Modifier
                         .weight(1f)
@@ -413,7 +430,7 @@ internal fun CentralSamplePlayerPanel(
                 )
                 Text(
                     text = "${(selected.volume * 100f).roundToInt()}%",
-                    color = TempoDecksColors.TextSecondary,
+                    color = BpmHardwareColors.LcdDigits,
                     fontFamily = FontFamily.Monospace,
                     fontSize = metrics.microFontSp.sp,
                     fontWeight = FontWeight.Bold,
@@ -423,7 +440,7 @@ internal fun CentralSamplePlayerPanel(
                 )
             }
 
-            // PITCH Slider (Strictly disabled until JUCE sample pitch DSP exists)
+            // Calibrated Horizontal PITCH Slider (strictly disabled until JUCE sample pitch DSP exists)
             Row(
                 modifier = Modifier
                     .testTag("sample_pitch_row")
@@ -433,7 +450,7 @@ internal fun CentralSamplePlayerPanel(
             ) {
                 Text(
                     text = "PTC",
-                    color = TempoDecksColors.TextDisabled,
+                    color = BpmHardwareColors.SilkscreenDisabled,
                     fontSize = metrics.microFontSp.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.width(24.dp),
@@ -442,9 +459,10 @@ internal fun CentralSamplePlayerPanel(
                 TempoHorizontalSlider(
                     valueProvider = { 0f },
                     valueRange = -1f..1f,
-                    accent = TempoDecksColors.TextDisabled,
+                    accent = BpmHardwareColors.SilkscreenDisabled,
                     centerMark = 0f,
                     enabled = false,
+                    showTicks = true,
                     onValueChange = {},
                     modifier = Modifier
                         .weight(1f)
@@ -452,7 +470,7 @@ internal fun CentralSamplePlayerPanel(
                 )
                 Text(
                     text = "0%",
-                    color = TempoDecksColors.TextDisabled,
+                    color = BpmHardwareColors.SilkscreenDisabled,
                     fontFamily = FontFamily.Monospace,
                     fontSize = metrics.microFontSp.sp,
                     fontWeight = FontWeight.Bold,
@@ -483,41 +501,57 @@ private fun CentralSamplePadKey(
     val latestRelease by rememberUpdatedState(onRelease)
 
     val modeAccent = when (pad.triggerMode) {
-        SampleTriggerMode.ONE_SHOT -> TempoDecksColors.DeckAAccent
-        SampleTriggerMode.HOLD -> TempoDecksColors.DeckBAccent
-        SampleTriggerMode.LOOP -> TempoDecksColors.SuccessAccent
+        SampleTriggerMode.ONE_SHOT -> BpmHardwareColors.LcdAmber
+        SampleTriggerMode.HOLD -> BpmHardwareColors.LcdCurveCyan
+        SampleTriggerMode.LOOP -> BpmHardwareColors.LedGreen
     }
 
-    val bgColor = when (visual) {
-        SamplePadVisualState.PLAYING -> TempoDecksColors.SuccessAccent.copy(alpha = 0.28f)
-        SamplePadVisualState.READY -> modeAccent.copy(alpha = if (selected) 0.20f else 0.12f)
-        SamplePadVisualState.LOADING -> TempoDecksColors.DeckAAccent.copy(alpha = 0.18f)
-        SamplePadVisualState.UNAVAILABLE -> TempoDecksColors.DangerAccent.copy(alpha = 0.16f)
-        SamplePadVisualState.EMPTY -> if (selected) TempoDecksColors.PanelElevated else TempoDecksColors.ControlIdleBg
+    val topC = when (visual) {
+        SamplePadVisualState.PLAYING -> BpmHardwareColors.PlayGreenTop
+        SamplePadVisualState.READY -> lerp(BpmHardwareColors.KeySilverTop, modeAccent, if (selected) 0.34f else 0.22f)
+        SamplePadVisualState.LOADING -> lerp(BpmHardwareColors.KeySilverTop, BpmHardwareColors.LedAmber, 0.30f)
+        SamplePadVisualState.UNAVAILABLE -> lerp(BpmHardwareColors.KeySilverTop, BpmHardwareColors.LedRed, 0.30f)
+        SamplePadVisualState.EMPTY -> if (selected) BpmHardwareColors.KeySilverTop else BpmHardwareColors.TitaniumTop
+    }
+    val midC = when (visual) {
+        SamplePadVisualState.PLAYING -> BpmHardwareColors.PlayGreenMid
+        SamplePadVisualState.READY -> lerp(BpmHardwareColors.KeySilverMid, modeAccent, if (selected) 0.24f else 0.14f)
+        else -> BpmHardwareColors.KeySilverMid
+    }
+    val botC = when (visual) {
+        SamplePadVisualState.PLAYING -> BpmHardwareColors.PlayGreenBottom
+        else -> BpmHardwareColors.KeySilverBottom
     }
 
     val borderColor = when {
-        visual == SamplePadVisualState.PLAYING -> TempoDecksColors.SuccessAccent
-        visual == SamplePadVisualState.UNAVAILABLE -> TempoDecksColors.DangerAccent
-        selected -> TempoDecksColors.TextPrimary
-        visual == SamplePadVisualState.READY -> modeAccent.copy(alpha = 0.58f)
-        else -> TempoDecksColors.PanelBorder
+        visual == SamplePadVisualState.PLAYING -> BpmHardwareColors.PlayGreenBevel
+        visual == SamplePadVisualState.UNAVAILABLE -> BpmHardwareColors.LedRed
+        selected -> Color.White
+        visual == SamplePadVisualState.READY -> modeAccent.copy(alpha = 0.72f)
+        else -> BpmHardwareColors.RimDark
     }
 
     val numberColor = when (visual) {
-        SamplePadVisualState.PLAYING -> TempoDecksColors.SuccessAccent
+        SamplePadVisualState.PLAYING -> Color.White
         SamplePadVisualState.READY -> modeAccent
-        SamplePadVisualState.LOADING -> TempoDecksColors.DeckAAccent
-        SamplePadVisualState.UNAVAILABLE -> TempoDecksColors.DangerAccent
-        SamplePadVisualState.EMPTY -> if (selected) TempoDecksColors.TextPrimary else TempoDecksColors.TextSubtle
+        SamplePadVisualState.LOADING -> BpmHardwareColors.LedAmber
+        SamplePadVisualState.UNAVAILABLE -> BpmHardwareColors.LedRed
+        SamplePadVisualState.EMPTY -> if (selected) Color.White else BpmHardwareColors.SilkscreenText
     }
 
     Box(
         modifier = modifier
             .testTag("sample_pad_${pad.padIndex + 1}")
-            .clip(RoundedCornerShape(TempoDecksRadii.Xs))
-            .background(bgColor)
-            .border(if (selected || visual == SamplePadVisualState.PLAYING) 1.4.dp else 1.dp, borderColor, RoundedCornerShape(TempoDecksRadii.Xs))
+            .bpmBeveledKeycap(
+                topColor = topC,
+                midColor = midC,
+                bottomColor = botC,
+                bevelHighlight = if (visual == SamplePadVisualState.PLAYING) BpmHardwareColors.PlayGreenBevel else BpmHardwareColors.BevelHighlight,
+                borderColor = borderColor,
+                cornerRadius = 3.dp,
+                pressed = visual == SamplePadVisualState.PLAYING,
+                enabled = true
+            )
             .pointerInput(pad.padIndex) {
                 detectTapGestures(
                     onPress = {
@@ -538,19 +572,18 @@ private fun CentralSamplePadKey(
             .padding(horizontal = 3.dp, vertical = 1.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Active / loaded status indicator LED in top-right corner
         if (visual != SamplePadVisualState.EMPTY) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 2.dp, end = 2.dp)
-                    .size(4.dp)
+                    .size(4.5.dp)
                     .clip(CircleShape)
                     .background(
                         when (visual) {
-                            SamplePadVisualState.PLAYING -> TempoDecksColors.SuccessAccent
-                            SamplePadVisualState.UNAVAILABLE -> TempoDecksColors.DangerAccent
-                            else -> modeAccent.copy(alpha = 0.75f)
+                            SamplePadVisualState.PLAYING -> BpmHardwareColors.LedGreen
+                            SamplePadVisualState.UNAVAILABLE -> BpmHardwareColors.LedRed
+                            else -> modeAccent
                         }
                     )
             )
@@ -571,7 +604,7 @@ private fun CentralSamplePadKey(
             if (!dense && pad.hasAssignedSample) {
                 Text(
                     text = pad.displayName(),
-                    color = TempoDecksColors.TextSecondary,
+                    color = BpmHardwareColors.LcdDigits,
                     fontSize = metrics.microFontSp.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -591,23 +624,31 @@ private fun SampleTransportKey(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = modifier
             .height(height)
-            .clip(RoundedCornerShape(TempoDecksRadii.Xs))
-            .background(if (enabled) TempoDecksColors.ControlIdleBg else TempoDecksColors.ControlDisabledBg)
-            .border(
-                width = 1.dp,
-                color = if (enabled) TempoDecksColors.PanelBorder else TempoDecksColors.ControlDisabledBorder,
-                shape = RoundedCornerShape(TempoDecksRadii.Xs)
+            .bpmBeveledKeycap(
+                topColor = BpmHardwareColors.KeySilverTop,
+                midColor = BpmHardwareColors.KeySilverMid,
+                bottomColor = BpmHardwareColors.KeySilverBottom,
+                cornerRadius = 3.dp,
+                pressed = pressed,
+                enabled = enabled
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (enabled) accent else TempoDecksColors.TextDisabled,
+            tint = if (enabled) accent else BpmHardwareColors.SilkscreenDisabled,
             modifier = Modifier.size(11.dp)
         )
     }

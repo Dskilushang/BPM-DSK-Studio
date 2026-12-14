@@ -30,11 +30,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dskilushang.bpmdskstudio.ui.components.TempoStatusBadge
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareColors
 import com.dskilushang.bpmdskstudio.ui.theme.ConsoleResponsiveCalculator
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksRadii
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksSpacing
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksTheme
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBrushedFaceplate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -107,7 +109,12 @@ class Z2453VisualRenderTest {
     @Composable
     private fun ConsoleFixture(
         workspaceOpen: Boolean,
-        onAutoFadeTriggered: (AutoFadeDirection) -> Unit = {}
+        leftModule: WorkspaceModule? = if (workspaceOpen) WorkspaceModule.PLAYLIST else null,
+        rightModule: WorkspaceModule? = if (workspaceOpen) WorkspaceModule.LIBRARY else null,
+        onAutoFadeTriggered: (AutoFadeDirection) -> Unit = {},
+        onDeckAMuteClicked: () -> Unit = {},
+        onEqToggleClicked: (Int) -> Unit = {},
+        onEqResetClicked: (Int) -> Unit = {}
     ) {
         val telemetry = remember {
             StudioTelemetryState().apply {
@@ -154,7 +161,7 @@ class Z2453VisualRenderTest {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(TempoDecksColors.ConsoleBg)
+                .background(BpmHardwareColors.ChassisBg)
         ) {
             val metrics = ConsoleResponsiveCalculator.calculate(maxWidth.value, maxHeight.value)
             TempoDecksTheme(metrics = metrics) {
@@ -172,16 +179,14 @@ class Z2453VisualRenderTest {
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(metrics.topBarHeightDp.dp)
-                            .clip(RoundedCornerShape(TempoDecksRadii.Md))
-                            .background(TempoDecksColors.PanelSurface)
-                            .border(1.dp, TempoDecksColors.PanelBorder, RoundedCornerShape(TempoDecksRadii.Md))
+                            .bpmBrushedFaceplate(cornerRadius = 5.dp)
                             .padding(horizontal = TempoDecksSpacing.Md),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
                             text = if (metrics.isCompact) "BPM-DSK PRO" else "BPM-DSK STUDIO PRO",
-                            color = TempoDecksColors.DeckAAccent,
+                            color = BpmHardwareColors.LcdAmber,
                             fontSize = if (metrics.isCompact) 11.sp else metrics.titleFontSp.sp,
                             fontWeight = FontWeight.Black
                         )
@@ -203,7 +208,8 @@ class Z2453VisualRenderTest {
                             title = "PLAYER A",
                             state = deckA,
                             positionProvider = { telemetry.deckAPositionSeconds },
-                            accent = TempoDecksColors.DeckAAccent,
+                            levelProvider = { telemetry.deckALevel },
+                            accent = BpmHardwareColors.LcdAmber,
                             hasPlaylistTracks = true,
                             workspaceOpen = workspaceOpen,
                             onSeek = {},
@@ -254,7 +260,8 @@ class Z2453VisualRenderTest {
                             title = "PLAYER B",
                             state = deckB,
                             positionProvider = { telemetry.deckBPositionSeconds },
-                            accent = TempoDecksColors.DeckBAccent,
+                            levelProvider = { telemetry.deckBLevel },
+                            accent = BpmHardwareColors.LcdCurveCyan,
                             hasPlaylistTracks = true,
                             workspaceOpen = workspaceOpen,
                             onSeek = {},
@@ -275,14 +282,14 @@ class Z2453VisualRenderTest {
                         )
                     }
                     WorkspaceArea(
-                        leftModule = if (workspaceOpen) WorkspaceModule.PLAYLIST else null,
-                        rightModule = if (workspaceOpen) WorkspaceModule.LIBRARY else null,
+                        leftModule = leftModule,
+                        rightModule = rightModule,
                         onLeftModuleChange = {},
                         onRightModuleChange = {},
                         snapshot = fixtureSnapshot(),
                         libraryBusy = false,
-                        deckAEq = DeckEqState(),
-                        deckBEq = DeckEqState(),
+                        deckAEq = DeckEqState(gainDb = 1.5f, lowDb = 4.5f, midDb = -2.0f, highDb = 3.0f),
+                        deckBEq = DeckEqState(gainDb = 0f, lowDb = -3.0f, midDb = 2.0f, highDb = 1.5f),
                         compact = metrics.isCompact,
                         onSelectPlaylist = {},
                         onCreatePlaylist = {},
@@ -302,6 +309,18 @@ class Z2453VisualRenderTest {
                         onDeckGainChange = { _, _ -> },
                         onDeckEqChange = { _, _, _ -> },
                         onResetEq = {},
+                        mixerState = MixerConsoleState(
+                            deckAVolume = 0.88f,
+                            deckBVolume = 0.78f,
+                            masterVolume = 0.90f,
+                            deckAEq = DeckEqState(gainDb = 1.5f, lowDb = 4.5f, midDb = -2.0f, highDb = 3.0f),
+                            deckBEq = DeckEqState(gainDb = 0f, lowDb = -3.0f, midDb = 2.0f, highDb = 1.5f)
+                        ),
+                        telemetry = telemetry,
+                        samplePads = fixturePads(),
+                        onToggleDeckAMute = onDeckAMuteClicked,
+                        onToggleDeckEqEnabled = onEqToggleClicked,
+                        onResetDeckEq = onEqResetClicked,
                         modifier = if (workspaceOpen) {
                             Modifier.weight(metrics.lowerWorkspaceWeightOpen)
                         } else {
@@ -438,5 +457,71 @@ class Z2453VisualRenderTest {
         assertEquals(listOf(AutoFadeDirection.A_TO_B, AutoFadeDirection.B_TO_A), fired)
 
         saveRenderPng("tablet_1280x800_simultaneous.png")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w800dp-h360dp-land-xhdpi")
+    fun z2453_mixerAndEqualizerRack_rendersAllFiveModulesAndControlsWithoutOverflow() {
+        var muteCount = 0
+        val toggledEq = mutableListOf<Int>()
+        val resetEq = mutableListOf<Int>()
+        composeRule.setContent {
+            ConsoleFixture(
+                workspaceOpen = true,
+                leftModule = WorkspaceModule.MIXER,
+                rightModule = WorkspaceModule.EQ_FX,
+                onDeckAMuteClicked = { muteCount++ },
+                onEqToggleClicked = { toggledEq.add(it) },
+                onEqResetClicked = { resetEq.add(it) }
+            )
+        }
+
+        assertThreeColumnOrderingAndNoOverflow(800f, 360f)
+        assertAuthentic789456123PadGeometry()
+
+        // Verify authentic BPM Studio Pro 4-strip Mixer + Graphic Equalizer rack
+        composeRule.onNodeWithTag("bpm_mixer_rack").assertIsDisplayed()
+        composeRule.onNodeWithTag("mixer_strip_a").assertIsDisplayed()
+        composeRule.onNodeWithTag("mixer_strip_b").assertIsDisplayed()
+        composeRule.onNodeWithTag("mixer_strip_sampler").assertIsDisplayed()
+        composeRule.onNodeWithTag("mixer_strip_master").assertIsDisplayed()
+        composeRule.onNodeWithTag("mixer_mute_a").assertIsDisplayed().performClick()
+        assertEquals(1, muteCount)
+
+        composeRule.onNodeWithTag("bpm_equalizer_rack").assertIsDisplayed()
+        composeRule.onNodeWithTag("eq_curve_lcd").assertIsDisplayed()
+        composeRule.onNodeWithTag("eq_fader_low").assertIsDisplayed()
+        composeRule.onNodeWithTag("eq_fader_mid").assertIsDisplayed()
+        composeRule.onNodeWithTag("eq_fader_high").assertIsDisplayed()
+        composeRule.onNodeWithTag("eq_select_deck_b").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("eq_toggle_on").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("eq_reset_btn").assertIsDisplayed().performClick()
+        assertEquals(listOf(1), toggledEq)
+        assertEquals(listOf(1), resetEq)
+
+        saveRenderPng("z2453_800x360_mixer_equalizer.png")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun tablet1280x800_mixerAndEqualizerRack_rendersAllFiveBpmStudioProModules() {
+        composeRule.setContent {
+            ConsoleFixture(
+                workspaceOpen = true,
+                leftModule = WorkspaceModule.MIXER,
+                rightModule = WorkspaceModule.EQ_FX
+            )
+        }
+
+        assertThreeColumnOrderingAndNoOverflow(1280f, 800f)
+        assertAuthentic789456123PadGeometry()
+        composeRule.onNodeWithTag("central_sample_player").assertIsDisplayed()
+        composeRule.onNodeWithTag("central_crossfade_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("bpm_mixer_rack").assertIsDisplayed()
+        composeRule.onNodeWithTag("bpm_equalizer_rack").assertIsDisplayed()
+        composeRule.onNodeWithTag("eq_curve_lcd").assertIsDisplayed()
+        composeRule.onNodeWithTag("eq_over_led").assertIsDisplayed()
+
+        saveRenderPng("tablet_1280x800_mixer_equalizer.png")
     }
 }
