@@ -377,7 +377,7 @@ fun Modifier.bpmMetallicSphere(
 /**
  * Pure-Kotlin DSP display helpers for the authentic BPM Studio Pro Mixer & Equalizer modules.
  */
-object BpmHardwareMath {
+internal object BpmHardwareMath {
     /**
      * Converts a normalized linear fader value (0..1) into an authentic BPM Studio Pro dB readout.
      */
