@@ -403,9 +403,9 @@ internal object BpmHardwareMath {
             val d = (x - center) / sigma
             return exp(-0.5f * d * d)
         }
-        val low = eq.lowDb * gaussian(0.16f, 0.22f)
-        val mid = eq.midDb * gaussian(0.50f, 0.20f)
-        val high = eq.highDb * gaussian(0.84f, 0.22f)
+        val low = eq.lowDb * gaussian(0.16f, 0.14f)
+        val mid = eq.midDb * gaussian(0.50f, 0.13f)
+        val high = eq.highDb * gaussian(0.84f, 0.14f)
         return (eq.gainDb * 0.5f + low + mid + high).coerceIn(-18f, 14f)
     }
 
