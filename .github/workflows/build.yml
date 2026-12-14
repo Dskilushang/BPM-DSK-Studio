@@ -38,7 +38,14 @@ jobs:
         with:
           gradle-version: "8.4"
       - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
+        run: |
+          set -o pipefail
+          if ! gradle --no-daemon :app:assembleDebug 2>&1 | tee /tmp/build-debug.log; then
+            grep -E "^e: |error:|FAILURE:" /tmp/build-debug.log | head -n 20 | while IFS= read -r line; do
+              echo "::error title=Gradle Build Error::${line}"
+            done
+            exit 1
+          fi
       - name: Run unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
       - name: Report unit test failures
