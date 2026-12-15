@@ -38,12 +38,46 @@ jobs:
         with:
           gradle-version: "8.4"
       - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
+        run: |
+          set -o pipefail
+          if ! gradle --no-daemon :app:assembleDebug 2>&1 | tee /tmp/build-debug.log; then
+            grep -E "^e: |error:|FAILURE:" /tmp/build-debug.log | head -n 20 | while IFS= read -r line; do
+              echo "::error title=Gradle Build Error::${line}"
+            done
+            exit 1
+          fi
+      - name: Verify debug APK signature, alignment and manifest
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          BUILD_TOOLS="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/34.0.0"
+          ls -lh "$APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)"
       - name: Run unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
+      - name: Report unit test failures
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              root = ET.parse(path).getroot()
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      el = tc.find(tag)
+                      if el is not None:
+                          msg = (el.attrib.get("message") or el.text or "").replace("\n", " ")[:450]
+                          print(f"::error title={tc.attrib.get('classname')}.{tc.attrib.get('name')}::{msg}")
+          PY
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: BPM-DSK-Studio-Pro-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Upload Compose visual renders (Z2453 & Tablet)
+        uses: actions/upload-artifact@v4
+        with:
+          name: BPM-DSK-Studio-Pro-renders
+          path: app/build/outputs/visual-renders/*.png
           if-no-files-found: error

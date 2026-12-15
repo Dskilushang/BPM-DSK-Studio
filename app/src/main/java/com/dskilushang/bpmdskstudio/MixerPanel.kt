@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -39,15 +40,19 @@ import com.dskilushang.bpmdskstudio.ui.components.TempoHorizontalSlider
 import com.dskilushang.bpmdskstudio.ui.components.TempoSegmentedRail
 import com.dskilushang.bpmdskstudio.ui.components.TempoVerticalFader
 import com.dskilushang.bpmdskstudio.ui.components.TempoVuMeter
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareColors
 import com.dskilushang.bpmdskstudio.ui.theme.LocalConsoleMetrics
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
-import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksIcons
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksRadii
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksSpacing
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBeveledKeycap
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBrushedFaceplate
+import com.dskilushang.bpmdskstudio.ui.theme.bpmRecessedLcd
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-// Backward-compatible aliases pointing to the centralized Tempo Decks Design System
+// Backward-compatible aliases kept for any callers referencing legacy palette symbols
 internal val DeckAAccent get() = TempoDecksColors.DeckAAccent
 internal val DeckBAccent get() = TempoDecksColors.DeckBAccent
 internal val ConsoleBg get() = TempoDecksColors.ConsoleBg
@@ -57,46 +62,69 @@ internal val PanelBorder get() = TempoDecksColors.PanelBorder
 internal val DangerAccent get() = TempoDecksColors.DangerAccent
 internal val SuccessAccent get() = TempoDecksColors.SuccessAccent
 
-private enum class MixerViewTab { FADERS, EQ, AUTO }
+private enum class CenterCompactTab { PADS, FADE, MIX, EQ }
+private enum class CenterLargeMode { BPM_STACK, MIX_VU, EQ }
 
+/**
+ * Authentic ALCATECH BPM Studio Pro Center Column hosted between PLAYER A and PLAYER B.
+ *
+ * - On tablets & phones with collapsed workspace: displays SAMPLE PLAYER directly above
+ *   CROSS FADE simultaneously in a brushed Silver/Titanium rack, with quick switches to MIX/VU & EQ.
+ * - On height-constrained phones with open workspace (Z2453 800x360 dp): provides compact
+ *   PADS / FADE / MIX / EQ hardware tabs while keeping the single-row metallic CrossfadeQuickDock
+ *   (`[ A->B | A---B | B->A ]`) permanently reachable in 1 tap.
+ */
 @Composable
 internal fun MixerPanel(
     state: MixerConsoleState,
     telemetry: StudioTelemetryState,
+    samplePads: List<SamplePadConfig>,
     compact: Boolean,
+    workspaceOpen: Boolean,
     onDeckAVolumeChange: (Float) -> Unit,
     onDeckBVolumeChange: (Float) -> Unit,
     onMasterVolumeChange: (Float) -> Unit,
     onCrossfaderChange: (Float) -> Unit,
     onFadeCurveChange: (AutoFadeCurve) -> Unit,
-    onFadeDirectionChange: (AutoFadeDirection) -> Unit,
     onFadeDurationChange: (Float) -> Unit,
-    onStartAutoFade: () -> Unit,
+    onStartAutoFadeDirection: (AutoFadeDirection) -> Unit,
     onCancelAutoFade: () -> Unit,
     onDeckGainChange: (Int, Float) -> Unit,
     onDeckEqChange: (Int, Int, Float) -> Unit,
     onResetEq: () -> Unit,
+    onLoadSamplePad: (Int) -> Unit,
+    onTriggerSamplePad: (Int) -> Unit,
+    onReleaseSamplePad: (Int) -> Unit,
+    onStopSamplePad: (Int) -> Unit,
+    onStopAllSamplePads: () -> Unit,
+    onSamplePadVolumeChange: (Int, Float) -> Unit,
+    onSamplePadModeChange: (Int, SampleTriggerMode) -> Unit,
+    onClearSamplePad: (Int) -> Unit,
+    onToggleDeckAMute: () -> Unit = {},
+    onToggleDeckBMute: () -> Unit = {},
+    onToggleMasterMute: () -> Unit = {},
+    onToggleDeckEqEnabled: (Int) -> Unit = {},
+    onResetDeckEq: (Int) -> Unit = { onResetEq() },
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
-    val showInlineEq = metrics.showInlineMixerEq
-    var activeTab by remember { mutableStateOf(MixerViewTab.FADERS) }
+    val simultaneousStack = metrics.showSimultaneousSampleAndCrossfade(workspaceOpen)
+    var compactTab by remember { mutableStateOf(CenterCompactTab.PADS) }
+    var largeMode by remember { mutableStateOf(CenterLargeMode.BPM_STACK) }
 
     Column(
         modifier = modifier
+            .testTag("central_console_column")
             .fillMaxHeight()
-            .clip(RoundedCornerShape(TempoDecksRadii.Lg))
-            .background(TempoDecksColors.PanelSurface)
-            .border(
-                width = if (state.autoFadeActive) 1.5.dp else 1.dp,
-                color = if (state.autoFadeActive) TempoDecksColors.SuccessAccent.copy(alpha = 0.72f) else TempoDecksColors.PanelBorder,
-                shape = RoundedCornerShape(TempoDecksRadii.Lg)
+            .bpmBrushedFaceplate(
+                cornerRadius = 6.dp,
+                activeAccent = if (state.autoFadeActive) BpmHardwareColors.LedGreen.copy(alpha = 0.80f) else null
             )
     ) {
-        // Subtle dual-tone top accent bar (Deck A Amber | Deck B Cyan)
+        // Metallic dual-channel accent trim
         Row(modifier = Modifier.fillMaxWidth().height(2.dp)) {
-            Box(Modifier.weight(1f).fillMaxHeight().background(TempoDecksColors.DeckAAccent.copy(alpha = 0.55f)))
-            Box(Modifier.weight(1f).fillMaxHeight().background(TempoDecksColors.DeckBAccent.copy(alpha = 0.55f)))
+            Box(Modifier.weight(1f).fillMaxHeight().background(BpmHardwareColors.LcdAmber.copy(alpha = 0.70f)))
+            Box(Modifier.weight(1f).fillMaxHeight().background(BpmHardwareColors.LcdCurveCyan.copy(alpha = 0.70f)))
         }
 
         Column(
@@ -104,250 +132,756 @@ internal fun MixerPanel(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(
-                    horizontal = if (compact) TempoDecksSpacing.Sm else metrics.panelPaddingHorizontalDp.dp,
-                    vertical = (metrics.panelPaddingVerticalDp - 1f).coerceAtLeast(3f).dp
+                    horizontal = if (compact) 4.dp else 6.dp,
+                    vertical = if (compact && workspaceOpen) 3.dp else 4.dp
                 ),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else TempoDecksSpacing.Sm)
+            verticalArrangement = Arrangement.spacedBy(if (compact && workspaceOpen) 3.dp else 4.dp)
         ) {
-            // Mixer Header + Segmented Mode Rail
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "MIXER",
-                    color = TempoDecksColors.TextPrimary,
-                    fontSize = metrics.labelFontSp.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.7.sp,
-                    maxLines = 1
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Xs),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TempoSegmentedRail {
-                        if (!showInlineEq) {
-                            TempoActionButton(
-                                label = "FAD",
-                                accent = TempoDecksColors.DeckAAccent,
-                                style = TempoButtonStyle.PILL,
-                                active = activeTab == MixerViewTab.FADERS,
-                                height = if (compact) 20.dp else 24.dp,
-                                horizontalPadding = if (compact) 5.dp else 7.dp,
-                                onClick = { activeTab = MixerViewTab.FADERS }
-                            )
-                            TempoActionButton(
-                                label = "EQ",
-                                accent = TempoDecksColors.DeckBAccent,
-                                style = TempoButtonStyle.PILL,
-                                active = activeTab == MixerViewTab.EQ,
-                                height = if (compact) 20.dp else 24.dp,
-                                horizontalPadding = if (compact) 5.dp else 7.dp,
-                                onClick = { activeTab = MixerViewTab.EQ }
-                            )
-                            TempoActionButton(
-                                label = if (state.autoFadeActive) "AUTO●" else "AUTO",
-                                accent = if (state.autoFadeActive) TempoDecksColors.SuccessAccent else TempoDecksColors.DeckAAccent,
-                                style = TempoButtonStyle.PILL,
-                                active = activeTab == MixerViewTab.AUTO || state.autoFadeActive,
-                                height = if (compact) 20.dp else 24.dp,
-                                horizontalPadding = if (compact) 5.dp else 7.dp,
-                                onClick = { activeTab = MixerViewTab.AUTO }
-                            )
-                        } else {
-                            TempoActionButton(
-                                label = "MIX+EQ",
-                                accent = TempoDecksColors.DeckAAccent,
-                                style = TempoButtonStyle.PILL,
-                                active = activeTab != MixerViewTab.AUTO,
-                                height = 24.dp,
-                                onClick = { activeTab = MixerViewTab.FADERS }
-                            )
-                            TempoActionButton(
-                                label = if (state.autoFadeActive) "AUTO ●" else "AUTO FADE",
-                                accent = if (state.autoFadeActive) TempoDecksColors.SuccessAccent else TempoDecksColors.DeckBAccent,
-                                style = TempoButtonStyle.PILL,
-                                active = activeTab == MixerViewTab.AUTO || state.autoFadeActive,
-                                height = 24.dp,
-                                onClick = { activeTab = MixerViewTab.AUTO }
-                            )
-                        }
-                    }
-
-                    if ((showInlineEq && activeTab != MixerViewTab.AUTO) || (!showInlineEq && activeTab == MixerViewTab.EQ)) {
-                        TempoActionButton(
-                            label = "0dB",
-                            accent = TempoDecksColors.TextMuted,
-                            style = TempoButtonStyle.PILL,
-                            height = if (compact) 20.dp else 24.dp,
-                            horizontalPadding = 5.dp,
-                            onClick = onResetEq
-                        )
-                    }
-                }
-            }
-
-            // Main Center Area
-            when {
-                activeTab == MixerViewTab.AUTO -> {
-                    AutoFadeControlPanel(
-                        state = state,
-                        telemetry = telemetry,
-                        compact = compact,
-                        onFadeCurveChange = onFadeCurveChange,
-                        onFadeDirectionChange = onFadeDirectionChange,
-                        onFadeDurationChange = onFadeDurationChange,
-                        onStartAutoFade = onStartAutoFade,
-                        onCancelAutoFade = onCancelAutoFade,
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                    )
-                }
-                !showInlineEq && activeTab == MixerViewTab.EQ -> {
-                    MixerEqMatrix(
-                        deckAEq = state.deckAEq,
-                        deckBEq = state.deckBEq,
-                        compact = compact,
-                        onDeckGainChange = onDeckGainChange,
-                        onDeckEqChange = onDeckEqChange,
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                    )
-                }
-                else -> {
-                    if (showInlineEq) {
-                        MixerEqMatrix(
-                            deckAEq = state.deckAEq,
-                            deckBEq = state.deckBEq,
-                            compact = false,
-                            onDeckGainChange = onDeckGainChange,
-                            onDeckEqChange = onDeckEqChange,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ChannelStrip(
-                            label = "CH A",
-                            value = state.deckAVolume,
-                            levelProvider = { telemetry.deckALevel },
-                            accent = TempoDecksColors.DeckAAccent,
-                            onValueChange = onDeckAVolumeChange,
-                            modifier = Modifier.weight(1f).fillMaxHeight()
-                        )
-                        ChannelStrip(
-                            label = "MST",
-                            value = state.masterVolume,
-                            levelProvider = { telemetry.masterLevel },
-                            accent = TempoDecksColors.TextPrimary,
-                            onValueChange = onMasterVolumeChange,
-                            modifier = Modifier.weight(1f).fillMaxHeight()
-                        )
-                        ChannelStrip(
-                            label = "CH B",
-                            value = state.deckBVolume,
-                            levelProvider = { telemetry.deckBLevel },
-                            accent = TempoDecksColors.DeckBAccent,
-                            onValueChange = onDeckBVolumeChange,
-                            modifier = Modifier.weight(1f).fillMaxHeight()
-                        )
-                    }
-                }
-            }
-
-            // Always-Visible Crossfader Dock + Quick Transition Control + Live Progress Bar
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(TempoDecksRadii.Md))
-                    .background(TempoDecksColors.PanelElevated)
-                    .border(
-                        width = 1.dp,
-                        color = if (state.autoFadeActive) TempoDecksColors.SuccessAccent.copy(alpha = 0.65f) else TempoDecksColors.PanelBorder,
-                        shape = RoundedCornerShape(TempoDecksRadii.Md)
-                    )
-                    .padding(horizontal = TempoDecksSpacing.Sm, vertical = if (compact) 3.dp else 5.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
+            if (simultaneousStack) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    TempoSegmentedRail {
+                        TempoActionButton(
+                            label = "PADS+FADE",
+                            accent = BpmHardwareColors.LcdAmber,
+                            style = TempoButtonStyle.PILL,
+                            active = largeMode == CenterLargeMode.BPM_STACK,
+                            height = 20.dp,
+                            horizontalPadding = 5.dp,
+                            onClick = { largeMode = CenterLargeMode.BPM_STACK }
+                        )
+                        TempoActionButton(
+                            label = "MIX/VU",
+                            accent = BpmHardwareColors.LcdCurveCyan,
+                            style = TempoButtonStyle.PILL,
+                            active = largeMode == CenterLargeMode.MIX_VU,
+                            height = 20.dp,
+                            horizontalPadding = 5.dp,
+                            onClick = { largeMode = CenterLargeMode.MIX_VU }
+                        )
+                        TempoActionButton(
+                            label = "EQ",
+                            accent = BpmHardwareColors.LedGreen,
+                            style = TempoButtonStyle.PILL,
+                            active = largeMode == CenterLargeMode.EQ,
+                            height = 20.dp,
+                            horizontalPadding = 5.dp,
+                            onClick = { largeMode = CenterLargeMode.EQ }
+                        )
+                    }
+                    if (largeMode == CenterLargeMode.EQ) {
+                        TempoActionButton(
+                            label = "0dB",
+                            accent = BpmHardwareColors.SilkscreenText,
+                            style = TempoButtonStyle.PILL,
+                            height = 20.dp,
+                            horizontalPadding = 5.dp,
+                            onClick = onResetEq
+                        )
+                    }
+                }
+
+                when (largeMode) {
+                    CenterLargeMode.BPM_STACK -> {
+                        val denseSimultaneous = metrics.upperConsoleHeightDp(workspaceOpen) < 310f
+                        CentralSamplePlayerPanel(
+                            pads = samplePads,
+                            compact = compact,
+                            dense = denseSimultaneous,
+                            onLoadPad = onLoadSamplePad,
+                            onTriggerPad = onTriggerSamplePad,
+                            onReleasePad = onReleaseSamplePad,
+                            onStopPad = onStopSamplePad,
+                            onStopAllPads = onStopAllSamplePads,
+                            onVolumeChange = onSamplePadVolumeChange,
+                            onModeChange = onSamplePadModeChange,
+                            onClearPad = onClearSamplePad,
+                            modifier = Modifier
+                                .weight(if (denseSimultaneous) 0.50f else 0.54f)
+                                .fillMaxWidth()
+                        )
+                        BpmCrossfadePanel(
+                            state = state,
+                            telemetry = telemetry,
+                            compact = compact,
+                            dense = denseSimultaneous,
+                            onCrossfaderChange = onCrossfaderChange,
+                            onFadeCurveChange = onFadeCurveChange,
+                            onFadeDurationChange = onFadeDurationChange,
+                            onStartAutoFadeDirection = onStartAutoFadeDirection,
+                            onCancelAutoFade = onCancelAutoFade,
+                            modifier = Modifier
+                                .weight(if (denseSimultaneous) 0.50f else 0.46f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    CenterLargeMode.MIX_VU -> {
+                        BpmStudioMixerRack(
+                            state = state,
+                            telemetry = telemetry,
+                            samplePads = samplePads,
+                            compact = true,
+                            onDeckAVolumeChange = onDeckAVolumeChange,
+                            onDeckBVolumeChange = onDeckBVolumeChange,
+                            onMasterVolumeChange = onMasterVolumeChange,
+                            onToggleDeckAMute = onToggleDeckAMute,
+                            onToggleDeckBMute = onToggleDeckBMute,
+                            onToggleMasterMute = onToggleMasterMute,
+                            onDeckGainChange = onDeckGainChange,
+                            onSamplePadVolumeChange = onSamplePadVolumeChange,
+                            onStopAllSamplePads = onStopAllSamplePads,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                        CrossfadeQuickDock(
+                            state = state,
+                            telemetry = telemetry,
+                            compact = compact,
+                            onCrossfaderChange = onCrossfaderChange,
+                            onStartAutoFadeDirection = onStartAutoFadeDirection,
+                            onCancelAutoFade = onCancelAutoFade
+                        )
+                    }
+
+                    CenterLargeMode.EQ -> {
+                        BpmStudioEqualizerRack(
+                            deckAEq = state.deckAEq,
+                            deckBEq = state.deckBEq,
+                            telemetry = telemetry,
+                            compact = true,
+                            onDeckGainChange = onDeckGainChange,
+                            onDeckEqChange = onDeckEqChange,
+                            onToggleDeckEqEnabled = onToggleDeckEqEnabled,
+                            onResetDeckEq = onResetDeckEq,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                        CrossfadeQuickDock(
+                            state = state,
+                            telemetry = telemetry,
+                            compact = compact,
+                            onCrossfaderChange = onCrossfaderChange,
+                            onStartAutoFadeDirection = onStartAutoFadeDirection,
+                            onCancelAutoFade = onCancelAutoFade
+                        )
+                    }
+                }
+            } else {
+                // CONSTRAINED SMALL-SCREEN ADAPTATION (Z2453 800x360 dp with lower workspace OPEN)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TempoSegmentedRail(modifier = Modifier.weight(1f)) {
+                        CompactCenterTabButton(
+                            label = "PADS",
+                            accent = BpmHardwareColors.LedGreen,
+                            active = compactTab == CenterCompactTab.PADS,
+                            onClick = { compactTab = CenterCompactTab.PADS },
+                            modifier = Modifier.testTag("center_tab_pads").weight(1f)
+                        )
+                        CompactCenterTabButton(
+                            label = if (state.autoFadeActive) "FADE●" else "FADE",
+                            accent = BpmHardwareColors.LcdAmber,
+                            active = compactTab == CenterCompactTab.FADE,
+                            onClick = { compactTab = CenterCompactTab.FADE },
+                            modifier = Modifier.testTag("center_tab_fade").weight(1f)
+                        )
+                        CompactCenterTabButton(
+                            label = "MIX",
+                            accent = BpmHardwareColors.LcdCurveCyan,
+                            active = compactTab == CenterCompactTab.MIX,
+                            onClick = { compactTab = CenterCompactTab.MIX },
+                            modifier = Modifier.testTag("center_tab_mix").weight(1f)
+                        )
+                        CompactCenterTabButton(
+                            label = "EQ",
+                            accent = BpmHardwareColors.LcdDigits,
+                            active = compactTab == CenterCompactTab.EQ,
+                            onClick = { compactTab = CenterCompactTab.EQ },
+                            modifier = Modifier.testTag("center_tab_eq").weight(1f)
+                        )
+                    }
+                    if (compactTab == CenterCompactTab.EQ) {
+                        TempoActionButton(
+                            label = "0dB",
+                            accent = BpmHardwareColors.SilkscreenText,
+                            style = TempoButtonStyle.PILL,
+                            height = 19.dp,
+                            horizontalPadding = 4.dp,
+                            onClick = onResetEq
+                        )
+                    }
+                }
+
+                when (compactTab) {
+                    CenterCompactTab.PADS -> {
+                        CentralSamplePlayerPanel(
+                            pads = samplePads,
+                            compact = true,
+                            dense = true,
+                            onLoadPad = onLoadSamplePad,
+                            onTriggerPad = onTriggerSamplePad,
+                            onReleasePad = onReleaseSamplePad,
+                            onStopPad = onStopSamplePad,
+                            onStopAllPads = onStopAllSamplePads,
+                            onVolumeChange = onSamplePadVolumeChange,
+                            onModeChange = onSamplePadModeChange,
+                            onClearPad = onClearSamplePad,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    CenterCompactTab.FADE -> {
+                        BpmCrossfadePanel(
+                            state = state,
+                            telemetry = telemetry,
+                            compact = true,
+                            dense = true,
+                            includeManualDock = false,
+                            onCrossfaderChange = onCrossfaderChange,
+                            onFadeCurveChange = onFadeCurveChange,
+                            onFadeDurationChange = onFadeDurationChange,
+                            onStartAutoFadeDirection = onStartAutoFadeDirection,
+                            onCancelAutoFade = onCancelAutoFade,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    CenterCompactTab.MIX -> {
+                        BpmStudioMixerRack(
+                            state = state,
+                            telemetry = telemetry,
+                            samplePads = samplePads,
+                            compact = true,
+                            onDeckAVolumeChange = onDeckAVolumeChange,
+                            onDeckBVolumeChange = onDeckBVolumeChange,
+                            onMasterVolumeChange = onMasterVolumeChange,
+                            onToggleDeckAMute = onToggleDeckAMute,
+                            onToggleDeckBMute = onToggleDeckBMute,
+                            onToggleMasterMute = onToggleMasterMute,
+                            onDeckGainChange = onDeckGainChange,
+                            onSamplePadVolumeChange = onSamplePadVolumeChange,
+                            onStopAllSamplePads = onStopAllSamplePads,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+
+                    CenterCompactTab.EQ -> {
+                        BpmStudioEqualizerRack(
+                            deckAEq = state.deckAEq,
+                            deckBEq = state.deckBEq,
+                            telemetry = telemetry,
+                            compact = true,
+                            onDeckGainChange = onDeckGainChange,
+                            onDeckEqChange = onDeckEqChange,
+                            onToggleDeckEqEnabled = onToggleDeckEqEnabled,
+                            onResetDeckEq = onResetDeckEq,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
+                }
+
+                // Always-visible Crossfader + Direct 1-tap A->B and B->A triggers (zero menu traversal)
+                CrossfadeQuickDock(
+                    state = state,
+                    telemetry = telemetry,
+                    compact = true,
+                    onCrossfaderChange = onCrossfaderChange,
+                    onStartAutoFadeDirection = onStartAutoFadeDirection,
+                    onCancelAutoFade = onCancelAutoFade
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactCenterTabButton(
+    label: String,
+    accent: Color,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val metrics = LocalConsoleMetrics.current
+    Box(
+        modifier = modifier
+            .height(17.dp)
+            .bpmBeveledKeycap(
+                topColor = if (active) BpmHardwareColors.KeySilverTop else BpmHardwareColors.TitaniumLow,
+                midColor = if (active) BpmHardwareColors.KeySilverMid else BpmHardwareColors.TitaniumDeep,
+                bottomColor = if (active) BpmHardwareColors.KeySilverBottom else BpmHardwareColors.GrooveBg,
+                borderColor = if (active) accent else BpmHardwareColors.RimDark,
+                cornerRadius = 3.dp,
+                enabled = true
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (active) accent else BpmHardwareColors.SilkscreenSubtle,
+            fontSize = metrics.microFontSp.sp,
+            fontWeight = if (active) FontWeight.Black else FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Module 3 — Authentic ALCATECH BPM Studio Pro CROSS FADE / AUTO FADER module:
+ * - Brushed Silver/Titanium faceplate
+ * - 5 real JUCE fade curves (LIN / PWR / SMT / CUT / S-C)
+ * - Recessed deep-navy LCD with large duration readout + mathematical crossfade curve plot + live playhead
+ * - Calibrated FADE TIME metallic slider (1..30 s)
+ * - Calibrated MANUAL FADE metallic crossfader (A..B)
+ * - Direct 1-tap A -> B | W (disabled) | B -> A Auto Fade controls (+ STOP cancel when active)
+ */
+@Composable
+private fun BpmCrossfadePanel(
+    state: MixerConsoleState,
+    telemetry: StudioTelemetryState,
+    compact: Boolean,
+    dense: Boolean,
+    includeManualDock: Boolean = true,
+    onCrossfaderChange: (Float) -> Unit,
+    onFadeCurveChange: (AutoFadeCurve) -> Unit,
+    onFadeDurationChange: (Float) -> Unit,
+    onStartAutoFadeDirection: (AutoFadeDirection) -> Unit,
+    onCancelAutoFade: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val metrics = LocalConsoleMetrics.current
+    val btnH = if (dense) 20.dp else 23.dp
+    val sliderH = if (dense) 14.dp else 18.dp
+
+    Column(
+        modifier = modifier
+            .testTag("central_crossfade_panel")
+            .fillMaxWidth()
+            .bpmBrushedFaceplate(
+                cornerRadius = 5.dp,
+                activeAccent = if (state.autoFadeActive) BpmHardwareColors.LedGreen.copy(alpha = 0.78f) else null
+            )
+            .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = if (dense) 3.dp else 4.dp),
+        verticalArrangement = Arrangement.spacedBy(if (dense) 2.dp else 3.dp)
+    ) {
+        // Engraved Header + Duration Readout
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "CROSS FADE",
+                color = BpmHardwareColors.SilkscreenText,
+                fontSize = metrics.microFontSp.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.5.sp,
+                maxLines = 1
+            )
+            Text(
+                text = String.format(Locale.US, "%.1fs", state.fadeDurationSeconds),
+                color = BpmHardwareColors.LcdAmber,
+                fontFamily = FontFamily.Monospace,
+                fontSize = metrics.microFontSp.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1
+            )
+        }
+
+        // All 5 Real JUCE Auto Fade Curves (1-tap hardware selector)
+        TempoSegmentedRail(modifier = Modifier.testTag("crossfade_curves_rail").fillMaxWidth()) {
+            AutoFadeCurve.values().forEach { curve ->
+                val selected = state.fadeCurve == curve
+                Box(
+                    modifier = Modifier
+                        .testTag("fade_curve_${curve.name.lowercase(Locale.ROOT)}")
+                        .weight(1f)
+                        .height(if (dense) 17.dp else 20.dp)
+                        .bpmBeveledKeycap(
+                            topColor = if (selected) BpmHardwareColors.KeySilverTop else BpmHardwareColors.TitaniumLow,
+                            midColor = if (selected) BpmHardwareColors.KeySilverMid else BpmHardwareColors.TitaniumDeep,
+                            bottomColor = if (selected) BpmHardwareColors.KeySilverBottom else BpmHardwareColors.GrooveBg,
+                            borderColor = if (selected) BpmHardwareColors.LcdAmber else BpmHardwareColors.RimDark,
+                            cornerRadius = 3.dp
+                        )
+                        .clickable { onFadeCurveChange(curve) },
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = "${state.fadeCurve.shortLabel} · ${state.fadeDurationSeconds.roundToInt()}s",
-                        color = TempoDecksColors.TextSubtle,
+                        text = curve.shortLabel,
+                        color = if (selected) BpmHardwareColors.LcdAmber else BpmHardwareColors.SilkscreenSubtle,
+                        fontSize = metrics.microFontSp.sp,
+                        fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Authentic BPM Studio Pro Recessed Crossfade LCD: Curve Plot + Live Gains / Duration
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            FadeCurvePreviewCanvas(
+                curve = state.fadeCurve,
+                crossfaderProvider = { if (state.autoFadeActive) telemetry.crossfaderLive else state.crossfader },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AutoFadeGainReadout(telemetry = telemetry)
+                if (state.autoFadeActive) {
+                    AutoFadePercentReadout(telemetry = telemetry)
+                }
+            }
+        }
+
+        // Calibrated FADE TIME Slider (1..30 s)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = "TIME",
+                color = BpmHardwareColors.SilkscreenSubtle,
+                fontSize = metrics.microFontSp.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            TempoHorizontalSlider(
+                valueProvider = { state.fadeDurationSeconds },
+                valueRange = DjConsoleMath.MIN_AUTO_FADE_SECONDS..DjConsoleMath.MAX_AUTO_FADE_SECONDS,
+                accent = BpmHardwareColors.LcdAmber,
+                resetValue = DjConsoleMath.DEFAULT_AUTO_FADE_SECONDS,
+                showTicks = true,
+                onValueChange = { onFadeDurationChange(it.roundToInt().toFloat()) },
+                modifier = Modifier
+                    .testTag("fade_time_slider")
+                    .weight(1f)
+                    .height(sliderH)
+            )
+            Text(
+                text = "${state.fadeDurationSeconds.roundToInt()}s",
+                color = BpmHardwareColors.LcdAmber,
+                fontFamily = FontFamily.Monospace,
+                fontSize = metrics.microFontSp.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier.width(24.dp),
+                textAlign = TextAlign.End,
+                maxLines = 1
+            )
+        }
+
+        if (includeManualDock) {
+            if (state.autoFadeActive) {
+                AutoFadeProgressBar(telemetry = telemetry)
+            }
+
+            // Calibrated MANUAL FADE Metallic Crossfader (A · 0 · B)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "A",
+                    color = BpmHardwareColors.LcdAmber,
+                    fontSize = metrics.microFontSp.sp,
+                    fontWeight = FontWeight.Black
+                )
+                TempoHorizontalSlider(
+                    valueProvider = { if (state.autoFadeActive) telemetry.crossfaderLive else state.crossfader },
+                    valueRange = 0f..1f,
+                    accent = BpmHardwareColors.LcdAmber,
+                    secondaryAccent = BpmHardwareColors.LcdCurveCyan,
+                    centerMark = 0.5f,
+                    resetValue = 0.5f,
+                    showTicks = true,
+                    onValueChange = onCrossfaderChange,
+                    modifier = Modifier
+                        .testTag("manual_crossfader")
+                        .weight(1f)
+                        .height(sliderH + 2.dp)
+                )
+                Text(
+                    text = "B",
+                    color = BpmHardwareColors.LcdCurveCyan,
+                    fontSize = metrics.microFontSp.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+
+            // Direct 1-Tap Auto Fade Bar: [ A -> B ] [ W* ] [ B -> A ] (or [ STOP ] when active)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TempoActionButton(
+                    label = "A → B",
+                    accent = BpmHardwareColors.LcdAmber,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.A_TO_B,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.A_TO_B) },
+                    modifier = Modifier
+                        .testTag("autofade_a_to_b")
+                        .weight(1f)
+                )
+                if (state.autoFadeActive) {
+                    TempoActionButton(
+                        label = "STOP",
+                        accent = BpmHardwareColors.LedRed,
+                        style = TempoButtonStyle.PILL,
+                        active = true,
+                        height = btnH,
+                        horizontalPadding = 4.dp,
+                        onClick = onCancelAutoFade,
+                        modifier = Modifier
+                            .testTag("autofade_stop")
+                            .weight(0.85f)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .testTag("autofade_wait_disabled")
+                            .width(24.dp)
+                            .height(btnH)
+                            .bpmBeveledKeycap(
+                                topColor = BpmHardwareColors.KeyDisabledTop,
+                                midColor = BpmHardwareColors.KeyDisabledTop,
+                                bottomColor = BpmHardwareColors.KeyDisabledBottom,
+                                cornerRadius = 3.dp,
+                                enabled = false
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "W",
+                            color = BpmHardwareColors.SilkscreenDisabled,
+                            fontSize = metrics.microFontSp.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                TempoActionButton(
+                    label = "B → A",
+                    accent = BpmHardwareColors.LcdCurveCyan,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.B_TO_A,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.B_TO_A) },
+                    modifier = Modifier
+                        .testTag("autofade_b_to_a")
+                        .weight(1f)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Always-visible metallic Crossfade dock for compact Z2453 mode & MIX/EQ utility views.
+ * Exposes MANUAL FADE + both direct 1-tap A -> B and B -> A buttons without any menu.
+ */
+@Composable
+private fun CrossfadeQuickDock(
+    state: MixerConsoleState,
+    telemetry: StudioTelemetryState,
+    compact: Boolean,
+    onCrossfaderChange: (Float) -> Unit,
+    onStartAutoFadeDirection: (AutoFadeDirection) -> Unit,
+    onCancelAutoFade: () -> Unit
+) {
+    val metrics = LocalConsoleMetrics.current
+    val btnH = if (compact) 21.dp else 22.dp
+
+    Column(
+        modifier = Modifier
+            .testTag("crossfade_quick_dock")
+            .fillMaxWidth()
+            .bpmBrushedFaceplate(
+                cornerRadius = 4.dp,
+                activeAccent = if (state.autoFadeActive) BpmHardwareColors.LedGreen.copy(alpha = 0.78f) else null
+            )
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        if (state.autoFadeActive) {
+            AutoFadeProgressBar(telemetry = telemetry)
+        }
+
+        if (compact) {
+            // Single ergonomic metallic bar on Z2453: [A->B]  A[---]B  [B->A] (+ STOP when fading)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                TempoActionButton(
+                    label = "A→B",
+                    accent = BpmHardwareColors.LcdAmber,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.A_TO_B,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.A_TO_B) },
+                    modifier = Modifier.testTag("autofade_a_to_b")
+                )
+                if (state.autoFadeActive) {
+                    AutoFadePercentReadout(telemetry = telemetry)
+                    TempoActionButton(
+                        label = "STOP",
+                        accent = BpmHardwareColors.LedRed,
+                        style = TempoButtonStyle.PILL,
+                        active = true,
+                        height = btnH,
+                        horizontalPadding = 4.dp,
+                        onClick = onCancelAutoFade,
+                        modifier = Modifier.testTag("autofade_stop")
+                    )
+                }
+                TempoHorizontalSlider(
+                    valueProvider = { if (state.autoFadeActive) telemetry.crossfaderLive else state.crossfader },
+                    valueRange = 0f..1f,
+                    accent = BpmHardwareColors.LcdAmber,
+                    secondaryAccent = BpmHardwareColors.LcdCurveCyan,
+                    centerMark = 0.5f,
+                    resetValue = 0.5f,
+                    showTicks = true,
+                    onValueChange = onCrossfaderChange,
+                    modifier = Modifier
+                        .testTag("manual_crossfader")
+                        .weight(1f)
+                        .height(btnH)
+                )
+                TempoActionButton(
+                    label = "B→A",
+                    accent = BpmHardwareColors.LcdCurveCyan,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.B_TO_A,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.B_TO_A) },
+                    modifier = Modifier.testTag("autofade_b_to_a")
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TempoActionButton(
+                    label = "A → B",
+                    accent = BpmHardwareColors.LcdAmber,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.A_TO_B,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.A_TO_B) },
+                    modifier = Modifier
+                        .testTag("autofade_a_to_b")
+                        .weight(1f)
+                )
+                if (state.autoFadeActive) {
+                    AutoFadePercentReadout(telemetry = telemetry)
+                    TempoActionButton(
+                        label = "STOP",
+                        accent = BpmHardwareColors.LedRed,
+                        style = TempoButtonStyle.PILL,
+                        active = true,
+                        height = btnH,
+                        horizontalPadding = 5.dp,
+                        onClick = onCancelAutoFade,
+                        modifier = Modifier.testTag("autofade_stop")
+                    )
+                } else {
+                    Text(
+                        text = "${state.fadeCurve.shortLabel}·${state.fadeDurationSeconds.roundToInt()}s",
+                        color = BpmHardwareColors.SilkscreenSubtle,
                         fontSize = metrics.microFontSp.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Xs),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (state.autoFadeActive) {
-                            AutoFadePercentReadout(telemetry = telemetry)
-                            TempoActionButton(
-                                label = "STOP",
-                                accent = TempoDecksColors.DangerAccent,
-                                style = TempoButtonStyle.PILL,
-                                active = true,
-                                height = if (compact) 19.dp else 22.dp,
-                                horizontalPadding = 6.dp,
-                                onClick = onCancelAutoFade
-                            )
-                        } else {
-                            TempoActionButton(
-                                label = state.fadeDirection.label,
-                                accent = TempoDecksColors.SuccessAccent,
-                                style = TempoButtonStyle.PILL,
-                                icon = TempoDecksIcons.SwapHoriz,
-                                iconSize = 10.dp,
-                                height = if (compact) 19.dp else 22.dp,
-                                horizontalPadding = 6.dp,
-                                onClick = onStartAutoFade
-                            )
-                        }
-                    }
                 }
+                TempoActionButton(
+                    label = "B → A",
+                    accent = BpmHardwareColors.LcdCurveCyan,
+                    style = TempoButtonStyle.PILL,
+                    active = state.autoFadeActive && state.fadeDirection == AutoFadeDirection.B_TO_A,
+                    height = btnH,
+                    horizontalPadding = 4.dp,
+                    onClick = { onStartAutoFadeDirection(AutoFadeDirection.B_TO_A) },
+                    modifier = Modifier
+                        .testTag("autofade_b_to_a")
+                        .weight(1f)
+                )
+            }
 
-                if (state.autoFadeActive) {
-                    AutoFadeProgressBar(telemetry = telemetry)
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(
-                        text = "A",
-                        color = TempoDecksColors.DeckAAccent,
-                        fontSize = metrics.microFontSp.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    TempoHorizontalSlider(
-                        valueProvider = { if (state.autoFadeActive) telemetry.crossfaderLive else state.crossfader },
-                        valueRange = 0f..1f,
-                        accent = TempoDecksColors.DeckAAccent,
-                        secondaryAccent = TempoDecksColors.DeckBAccent,
-                        centerMark = 0.5f,
-                        resetValue = 0.5f,
-                        onValueChange = onCrossfaderChange,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(if (compact) 20.dp else metrics.sliderHeightDp.dp)
-                    )
-                    Text(
-                        text = "B",
-                        color = TempoDecksColors.DeckBAccent,
-                        fontSize = metrics.microFontSp.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "A",
+                    color = BpmHardwareColors.LcdAmber,
+                    fontSize = metrics.microFontSp.sp,
+                    fontWeight = FontWeight.Black
+                )
+                TempoHorizontalSlider(
+                    valueProvider = { if (state.autoFadeActive) telemetry.crossfaderLive else state.crossfader },
+                    valueRange = 0f..1f,
+                    accent = BpmHardwareColors.LcdAmber,
+                    secondaryAccent = BpmHardwareColors.LcdCurveCyan,
+                    centerMark = 0.5f,
+                    resetValue = 0.5f,
+                    showTicks = true,
+                    onValueChange = onCrossfaderChange,
+                    modifier = Modifier
+                        .testTag("manual_crossfader")
+                        .weight(1f)
+                        .height(metrics.sliderHeightDp.dp)
+                )
+                Text(
+                    text = "B",
+                    color = BpmHardwareColors.LcdCurveCyan,
+                    fontSize = metrics.microFontSp.sp,
+                    fontWeight = FontWeight.Black
+                )
             }
         }
     }
@@ -358,7 +892,7 @@ private fun AutoFadePercentReadout(telemetry: StudioTelemetryState) {
     val metrics = LocalConsoleMetrics.current
     Text(
         text = "${(telemetry.autoFadeProgress * 100f).roundToInt()}%",
-        color = TempoDecksColors.SuccessAccent,
+        color = BpmHardwareColors.LedGreen,
         fontFamily = FontFamily.Monospace,
         fontSize = metrics.microFontSp.sp,
         fontWeight = FontWeight.Black
@@ -372,13 +906,13 @@ private fun AutoFadeProgressBar(telemetry: StudioTelemetryState) {
             .fillMaxWidth()
             .height(3.dp)
             .clip(RoundedCornerShape(2.dp))
-            .background(TempoDecksColors.TrackRailBg)
+            .background(BpmHardwareColors.GrooveBg)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth(telemetry.autoFadeProgress.coerceIn(0f, 1f))
-                .background(TempoDecksColors.SuccessAccent)
+                .background(BpmHardwareColors.LedGreen)
         )
     }
 }
@@ -388,159 +922,12 @@ private fun AutoFadeGainReadout(telemetry: StudioTelemetryState) {
     val metrics = LocalConsoleMetrics.current
     Text(
         text = "A:${(telemetry.appliedFadeGainA * 100f).roundToInt()}% B:${(telemetry.appliedFadeGainB * 100f).roundToInt()}%",
-        color = TempoDecksColors.TextSecondary,
+        color = BpmHardwareColors.LcdDigits,
         fontFamily = FontFamily.Monospace,
         fontSize = metrics.microFontSp.sp,
         fontWeight = FontWeight.Bold,
         maxLines = 1
     )
-}
-
-@Composable
-private fun AutoFadeControlPanel(
-    state: MixerConsoleState,
-    telemetry: StudioTelemetryState,
-    compact: Boolean,
-    onFadeCurveChange: (AutoFadeCurve) -> Unit,
-    onFadeDirectionChange: (AutoFadeDirection) -> Unit,
-    onFadeDurationChange: (Float) -> Unit,
-    onStartAutoFade: () -> Unit,
-    onCancelAutoFade: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val metrics = LocalConsoleMetrics.current
-
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else TempoDecksSpacing.Sm)
-    ) {
-        // Direction Switcher + Live DSP Gains Readout
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TempoSegmentedRail {
-                TempoActionButton(
-                    label = AutoFadeDirection.A_TO_B.label,
-                    accent = TempoDecksColors.DeckAAccent,
-                    style = TempoButtonStyle.PILL,
-                    active = state.fadeDirection == AutoFadeDirection.A_TO_B,
-                    height = if (compact) 19.dp else 24.dp,
-                    horizontalPadding = if (compact) 5.dp else 8.dp,
-                    onClick = { onFadeDirectionChange(AutoFadeDirection.A_TO_B) }
-                )
-                TempoActionButton(
-                    label = AutoFadeDirection.B_TO_A.label,
-                    accent = TempoDecksColors.DeckBAccent,
-                    style = TempoButtonStyle.PILL,
-                    active = state.fadeDirection == AutoFadeDirection.B_TO_A,
-                    height = if (compact) 19.dp else 24.dp,
-                    horizontalPadding = if (compact) 5.dp else 8.dp,
-                    onClick = { onFadeDirectionChange(AutoFadeDirection.B_TO_A) }
-                )
-            }
-            AutoFadeGainReadout(telemetry = telemetry)
-        }
-
-        // 5 Fade Curves Selector (LIN / PWR / EXP / LOG / S-CRV)
-        TempoSegmentedRail(modifier = Modifier.fillMaxWidth()) {
-            AutoFadeCurve.values().forEach { curve ->
-                val selected = state.fadeCurve == curve
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(if (compact) 19.dp else 24.dp)
-                        .clip(RoundedCornerShape(TempoDecksRadii.Xs))
-                        .background(if (selected) TempoDecksColors.DeckBAccent.copy(alpha = 0.25f) else Color.Transparent)
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) TempoDecksColors.DeckBAccent else Color.Transparent,
-                            shape = RoundedCornerShape(TempoDecksRadii.Xs)
-                        )
-                        .clickable { onFadeCurveChange(curve) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = curve.shortLabel,
-                        color = if (selected) TempoDecksColors.DeckBAccent else TempoDecksColors.TextMuted,
-                        fontSize = metrics.microFontSp.sp,
-                        fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        // Live Mathematical Curve Preview Canvas (real gainA / gainB envelopes + playhead)
-        FadeCurvePreviewCanvas(
-            curve = state.fadeCurve,
-            crossfaderProvider = { if (state.autoFadeActive) telemetry.crossfaderLive else state.crossfader },
-            modifier = Modifier.weight(1f).fillMaxWidth()
-        )
-
-        // Duration Selector (1–30s, default 8s)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Xs)
-        ) {
-            Text(
-                text = "DUR",
-                color = TempoDecksColors.TextSubtle,
-                fontSize = metrics.microFontSp.sp,
-                fontWeight = FontWeight.Bold
-            )
-            TempoHorizontalSlider(
-                valueProvider = { state.fadeDurationSeconds },
-                valueRange = DjConsoleMath.MIN_AUTO_FADE_SECONDS..DjConsoleMath.MAX_AUTO_FADE_SECONDS,
-                accent = TempoDecksColors.DeckAAccent,
-                resetValue = DjConsoleMath.DEFAULT_AUTO_FADE_SECONDS,
-                onValueChange = { onFadeDurationChange(it.roundToInt().toFloat()) },
-                modifier = Modifier.weight(1f).height(if (compact) 18.dp else 22.dp)
-            )
-            Text(
-                text = "${state.fadeDurationSeconds.roundToInt()}s",
-                color = TempoDecksColors.DeckAAccent,
-                fontFamily = FontFamily.Monospace,
-                fontSize = metrics.microFontSp.sp,
-                fontWeight = FontWeight.Black,
-                modifier = Modifier.width(if (compact) 26.dp else 30.dp),
-                textAlign = TextAlign.End
-            )
-        }
-
-        // Dedicated START & CANCEL buttons on large phones / tablets (on compact 640x360,
-        // the Crossfader dock immediately below hosts the primary trigger so the curve preview stays generous)
-        if (!compact) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Xs)
-            ) {
-                TempoActionButton(
-                    label = if (state.autoFadeActive) "RESTART" else "START FADE",
-                    accent = TempoDecksColors.SuccessAccent,
-                    style = TempoButtonStyle.PRIMARY,
-                    icon = TempoDecksIcons.Play,
-                    active = state.autoFadeActive,
-                    height = 30.dp,
-                    onClick = onStartAutoFade,
-                    modifier = Modifier.weight(1f)
-                )
-                TempoActionButton(
-                    label = "CANCEL",
-                    accent = TempoDecksColors.DangerAccent,
-                    style = TempoButtonStyle.SECONDARY,
-                    icon = TempoDecksIcons.Stop,
-                    active = state.autoFadeActive,
-                    enabled = state.autoFadeActive,
-                    height = 30.dp,
-                    onClick = onCancelAutoFade,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -550,28 +937,24 @@ private fun FadeCurvePreviewCanvas(
     modifier: Modifier = Modifier
 ) {
     Canvas(
-        modifier = modifier
-            .clip(RoundedCornerShape(TempoDecksRadii.Sm))
-            .background(TempoDecksColors.LcdBg)
-            .border(1.dp, TempoDecksColors.LcdBorder, RoundedCornerShape(TempoDecksRadii.Sm))
+        modifier = modifier.bpmRecessedLcd(cornerRadius = 3.dp)
     ) {
-        val pad = 5.dp.toPx()
+        val pad = 4.dp.toPx()
         val w = (size.width - pad * 2f).coerceAtLeast(1f)
         val h = (size.height - pad * 2f).coerceAtLeast(1f)
         val steps = 40
 
-        // Subtle center vertical & horizontal reference lines
         drawLine(
-            color = TempoDecksColors.PanelElevated,
+            color = BpmHardwareColors.LcdGrid,
             start = Offset(pad + w * 0.5f, pad),
             end = Offset(pad + w * 0.5f, pad + h),
-            strokeWidth = 1.dp.toPx()
+            strokeWidth = 0.9.dp.toPx()
         )
         drawLine(
-            color = TempoDecksColors.PanelElevated,
+            color = BpmHardwareColors.LcdGrid,
             start = Offset(pad, pad + h * 0.5f),
             end = Offset(pad + w, pad + h * 0.5f),
-            strokeWidth = 1.dp.toPx()
+            strokeWidth = 0.9.dp.toPx()
         )
 
         val pathA = Path()
@@ -590,19 +973,18 @@ private fun FadeCurvePreviewCanvas(
                 pathB.lineTo(x, yB)
             }
         }
-        drawPath(pathA, color = TempoDecksColors.DeckAAccent, style = Stroke(width = 1.8.dp.toPx()))
-        drawPath(pathB, color = TempoDecksColors.DeckBAccent, style = Stroke(width = 1.8.dp.toPx()))
+        drawPath(pathA, color = BpmHardwareColors.LcdCurveAmber, style = Stroke(width = 1.8.dp.toPx()))
+        drawPath(pathB, color = BpmHardwareColors.LcdCurveBlue, style = Stroke(width = 1.8.dp.toPx()))
 
-        // Live crossfader playhead line + top marker dot (draw-phase read only)
         val cx = pad + crossfaderProvider().coerceIn(0f, 1f) * w
         drawLine(
-            color = TempoDecksColors.TextPrimary.copy(alpha = 0.88f),
+            color = BpmHardwareColors.LcdDigits.copy(alpha = 0.90f),
             start = Offset(cx, pad),
             end = Offset(cx, pad + h),
             strokeWidth = 1.3.dp.toPx()
         )
         drawCircle(
-            color = TempoDecksColors.TextPrimary,
+            color = BpmHardwareColors.LcdDigits,
             radius = 2.5.dp.toPx(),
             center = Offset(cx, pad + 2.dp.toPx())
         )
@@ -625,7 +1007,7 @@ internal fun MixerEqMatrix(
         DeckEqColumn(
             title = "EQ A",
             eq = deckAEq,
-            accent = TempoDecksColors.DeckAAccent,
+            accent = BpmHardwareColors.LcdAmber,
             compact = compact,
             onGainChange = { onDeckGainChange(0, it) },
             onHighChange = { onDeckEqChange(0, 2, it) },
@@ -636,7 +1018,7 @@ internal fun MixerEqMatrix(
         DeckEqColumn(
             title = "EQ B",
             eq = deckBEq,
-            accent = TempoDecksColors.DeckBAccent,
+            accent = BpmHardwareColors.LcdCurveCyan,
             compact = compact,
             onGainChange = { onDeckGainChange(1, it) },
             onHighChange = { onDeckEqChange(1, 2, it) },
@@ -697,7 +1079,7 @@ private fun EqBandRow(
     ) {
         Text(
             text = label,
-            color = if (modified) accent else TempoDecksColors.TextMuted,
+            color = if (modified) accent else BpmHardwareColors.SilkscreenSubtle,
             fontSize = metrics.microFontSp.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.width(if (compact) 18.dp else 24.dp),
@@ -716,63 +1098,11 @@ private fun EqBandRow(
         )
         Text(
             text = DjConsoleMath.formatDb(valueDb),
-            color = if (modified) TempoDecksColors.TextPrimary else TempoDecksColors.TextSubtle,
+            color = if (modified) BpmHardwareColors.LcdDigits else BpmHardwareColors.SilkscreenSubtle,
             fontFamily = FontFamily.Monospace,
             fontSize = metrics.microFontSp.sp,
             textAlign = TextAlign.End,
             modifier = Modifier.width(if (compact) 28.dp else 34.dp),
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun ChannelStrip(
-    label: String,
-    value: Float,
-    levelProvider: () -> Float,
-    accent: Color,
-    onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val metrics = LocalConsoleMetrics.current
-    Column(
-        modifier = modifier.padding(horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(
-            text = label,
-            color = accent,
-            fontSize = metrics.microFontSp.sp,
-            fontWeight = FontWeight.Black,
-            maxLines = 1
-        )
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Xs),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TempoVerticalFader(
-                value = value,
-                accent = accent,
-                onValueChange = onValueChange,
-                modifier = Modifier
-                    .width(metrics.faderWidthDp.dp)
-                    .fillMaxHeight()
-            )
-            TempoVuMeter(
-                levelProvider = levelProvider,
-                modifier = Modifier
-                    .width(metrics.vuMeterWidthDp.dp)
-                    .fillMaxHeight()
-            )
-        }
-        Text(
-            text = "${(value * 100).roundToInt()}%",
-            color = TempoDecksColors.TextSubtle,
-            fontFamily = FontFamily.Monospace,
-            fontSize = metrics.microFontSp.sp,
             maxLines = 1
         )
     }
