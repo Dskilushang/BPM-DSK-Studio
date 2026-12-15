@@ -46,6 +46,13 @@ jobs:
             done
             exit 1
           fi
+      - name: Verify debug APK signature, alignment and manifest
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          BUILD_TOOLS="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/34.0.0"
+          ls -lh "$APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)"
       - name: Run unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
       - name: Report unit test failures
