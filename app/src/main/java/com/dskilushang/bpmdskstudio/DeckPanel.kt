@@ -955,7 +955,7 @@ private fun HardwareMicroKey(
                     else -> BpmHardwareColors.KeySilverBottom
                 },
                 cornerRadius = 3.dp,
-                activeAccent = if (active && enabled) accent else null,
+                borderColor = if (active && enabled) accent else BpmHardwareColors.RimDark,
                 enabled = enabled
             )
             .combinedClickable(
@@ -998,7 +998,7 @@ private fun HardwareMicroIconKey(
                 midColor = if (enabled) BpmHardwareColors.KeySilverMid else BpmHardwareColors.KeyDisabledTop,
                 bottomColor = if (enabled) BpmHardwareColors.KeySilverBottom else BpmHardwareColors.KeyDisabledBottom,
                 cornerRadius = 3.dp,
-                activeAccent = if (active && enabled) accent else null,
+                borderColor = if (active && enabled) accent else BpmHardwareColors.RimDark,
                 enabled = enabled
             )
             .clickable(enabled = enabled, onClick = onClick),
@@ -1048,7 +1048,7 @@ private fun HardwareMomentaryBendKey(
                     else -> BpmHardwareColors.KeySilverBottom
                 },
                 cornerRadius = 3.dp,
-                activeAccent = if (active && enabled) accent else null,
+                borderColor = if (active && enabled) accent else BpmHardwareColors.RimDark,
                 enabled = enabled
             )
             .pointerInput(enabled) {
