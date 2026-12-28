@@ -141,7 +141,7 @@ internal fun BpmStudioMixerRack(
             volume = activeSamplePad?.volume ?: 0.85f,
             muted = false,
             accent = BpmHardwareColors.LedGreen,
-            levelProvider = { if (telemetry.samplePadsPlayingMask != 0) (activeSamplePad?.volume ?: 0.7f) else 0f },
+            levelProvider = { telemetry.sampleMixLevel },
             gainDb = null,
             onGainChange = null,
             onVolumeChange = { vol ->
@@ -361,7 +361,10 @@ internal fun BpmStudioEqualizerRack(
     val activeEq = if (selectedDeck == 0) deckAEq else deckBEq
     val activeAccent = if (selectedDeck == 0) BpmHardwareColors.LcdAmber else BpmHardwareColors.LcdCurveCyan
     val liveLevel = if (selectedDeck == 0) telemetry.deckALevel else telemetry.deckBLevel
-    val overload = BpmHardwareMath.isEqOverload(activeEq, liveLevel, activeEq.enabled)
+    val preFaderPeak = if (selectedDeck == 0) telemetry.deckAPreFaderPeak else telemetry.deckBPreFaderPeak
+    val overload = preFaderPeak >= 0.94f ||
+        telemetry.masterLimiterGrDb <= -1.5f ||
+        BpmHardwareMath.isEqOverload(activeEq, maxOf(liveLevel, preFaderPeak), activeEq.enabled)
 
     Column(
         modifier = modifier
@@ -406,7 +409,7 @@ internal fun BpmStudioEqualizerRack(
             )
             BpmEqVerticalBand(
                 label = "LOW",
-                subLabel = "100Hz",
+                subLabel = "110Hz",
                 valueDb = activeEq.lowDb,
                 minDb = -18f,
                 maxDb = 12f,
@@ -436,7 +439,7 @@ internal fun BpmStudioEqualizerRack(
             )
             BpmEqVerticalBand(
                 label = "HIGH",
-                subLabel = "8kHz",
+                subLabel = "5kHz",
                 valueDb = activeEq.highDb,
                 minDb = -18f,
                 maxDb = 12f,

@@ -65,7 +65,10 @@ object AudioBridge {
     external fun nativeSetDeckEq(deckIndex: Int, band: Int, gainDb: Float)
 
     external fun nativeGetDeckLevel(deckIndex: Int): Float
+    external fun nativeGetDeckPreFaderPeak(deckIndex: Int): Float
+    external fun nativeGetSampleMixLevel(): Float
     external fun nativeGetMasterLevel(): Float
+    external fun nativeGetMasterLimiterGainReductionDb(): Float
 
     external fun nativeLoadSamplePadBytes(padIndex: Int, encodedBytes: ByteArray): String
     external fun nativeUnloadSamplePad(padIndex: Int)

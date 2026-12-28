@@ -301,6 +301,8 @@ private fun DeckStudioScreen(
     var selectingDeck by remember { mutableIntStateOf(0) }
     var showJournal by remember { mutableStateOf(false) }
     var journalContent by remember { mutableStateOf("") }
+    val autoFadeTracker = remember { AutoFadeDiagnosticTracker() }
+    var lastLimiterLogMs by remember { mutableStateOf(0L) }
 
     fun updatePadUi(padIndex: Int, transform: (SamplePadConfig) -> SamplePadConfig) {
         samplePads = samplePads.mapIndexed { idx, pad ->
@@ -340,19 +342,27 @@ private fun DeckStudioScreen(
 
     fun applyMixerSettingsToNative(state: MixerConsoleState) {
         if (!AudioBridge.isSubsystemInitialized()) return
-        AudioBridge.nativeSetDeckVolume(0, state.deckAVolume)
-        AudioBridge.nativeSetDeckVolume(1, state.deckBVolume)
-        AudioBridge.nativeSetMasterVolume(state.masterVolume)
+        val eff = state.toEffectiveNativeValues()
+        AudioBridge.nativeSetDeckVolume(0, eff.deckAVolume)
+        AudioBridge.nativeSetDeckVolume(1, eff.deckBVolume)
+        AudioBridge.nativeSetMasterVolume(eff.masterVolume)
         AudioBridge.nativeSetCrossfaderCurve(state.fadeCurve.nativeId)
         AudioBridge.nativeSetCrossfader(state.crossfader)
-        AudioBridge.nativeSetDeckGainDb(0, state.deckAEq.gainDb)
-        AudioBridge.nativeSetDeckEq(0, 0, state.deckAEq.lowDb)
-        AudioBridge.nativeSetDeckEq(0, 1, state.deckAEq.midDb)
-        AudioBridge.nativeSetDeckEq(0, 2, state.deckAEq.highDb)
-        AudioBridge.nativeSetDeckGainDb(1, state.deckBEq.gainDb)
-        AudioBridge.nativeSetDeckEq(1, 0, state.deckBEq.lowDb)
-        AudioBridge.nativeSetDeckEq(1, 1, state.deckBEq.midDb)
-        AudioBridge.nativeSetDeckEq(1, 2, state.deckBEq.highDb)
+        AudioBridge.nativeSetDeckGainDb(0, eff.deckAGainDb)
+        AudioBridge.nativeSetDeckEq(0, 0, eff.deckALowDb)
+        AudioBridge.nativeSetDeckEq(0, 1, eff.deckAMidDb)
+        AudioBridge.nativeSetDeckEq(0, 2, eff.deckAHighDb)
+        AudioBridge.nativeSetDeckGainDb(1, eff.deckBGainDb)
+        AudioBridge.nativeSetDeckEq(1, 0, eff.deckBLowDb)
+        AudioBridge.nativeSetDeckEq(1, 1, eff.deckBMidDb)
+        AudioBridge.nativeSetDeckEq(1, 2, eff.deckBHighDb)
+        DiagnosticJournal.write(
+            "INFO",
+            "DSP sync: HPF=28Hz EQ=110/1k/5kHz Limiter=ON " +
+                "volA=${(eff.deckAVolume * 100).roundToInt()}% volB=${(eff.deckBVolume * 100).roundToInt()}% " +
+                "mstr=${(eff.masterVolume * 100).roundToInt()}% x=${String.format(java.util.Locale.US, "%.2f", state.crossfader)} " +
+                "curve=${state.fadeCurve.shortLabel}"
+        )
     }
 
     suspend fun loadPadIntoNativeEngineIo(pad: SamplePadConfig): SamplePadConfig {
@@ -764,17 +774,54 @@ private fun DeckStudioScreen(
             val syncCrossfader = fading || wasFading
             val liveCrossfader = if (syncCrossfader) AudioBridge.nativeGetCrossfader() else mixerState.crossfader
             val liveProgress = if (fading) AudioBridge.nativeGetAutoFadeProgress() else if (wasFading) 1f else 0f
+            val liveGainA = AudioBridge.nativeGetDeckFadeGain(0)
+            val liveGainB = AudioBridge.nativeGetDeckFadeGain(1)
             telemetry.updateFadeTelemetry(
                 crossfader = liveCrossfader,
                 progress = liveProgress,
-                gainA = AudioBridge.nativeGetDeckFadeGain(0),
-                gainB = AudioBridge.nativeGetDeckFadeGain(1)
+                gainA = liveGainA,
+                gainB = liveGainB
             )
+            autoFadeTracker.onTelemetryTick(
+                engineFading = fading,
+                crossfader = liveCrossfader,
+                progress = liveProgress,
+                gainA = liveGainA,
+                gainB = liveGainB
+            ).forEach { event ->
+                DiagnosticJournal.write("INFO", event)
+            }
+
+            val levelA = AudioBridge.nativeGetDeckLevel(0)
+            val levelB = AudioBridge.nativeGetDeckLevel(1)
+            val prePeakA = AudioBridge.nativeGetDeckPreFaderPeak(0)
+            val prePeakB = AudioBridge.nativeGetDeckPreFaderPeak(1)
+            val sampleLevel = AudioBridge.nativeGetSampleMixLevel()
+            val masterLvl = AudioBridge.nativeGetMasterLevel()
+            val limiterGrDb = AudioBridge.nativeGetMasterLimiterGainReductionDb()
             telemetry.updateLevels(
-                levelA = AudioBridge.nativeGetDeckLevel(0),
-                levelB = AudioBridge.nativeGetDeckLevel(1),
-                master = AudioBridge.nativeGetMasterLevel()
+                levelA = levelA,
+                levelB = levelB,
+                master = masterLvl,
+                preFaderPeakA = prePeakA,
+                preFaderPeakB = prePeakB,
+                sampleLevel = sampleLevel,
+                limiterGrDb = limiterGrDb
             )
+            if (limiterGrDb <= -0.5f || prePeakA >= 0.94f || prePeakB >= 0.94f) {
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastLimiterLogMs >= 2500L) {
+                    lastLimiterLogMs = nowMs
+                    DiagnosticJournal.write(
+                        "INFO",
+                        String.format(
+                            java.util.Locale.US,
+                            "DSP peaks: preA=%.2f preB=%.2f smp=%.2f mstr=%.2f limGR=%.1fdB",
+                            prePeakA, prePeakB, sampleLevel, masterLvl, limiterGrDb
+                        )
+                    )
+                }
+            }
             if (TelemetryPolicy.shouldUpdateMixerStructural(mixerState, fading, wasFading, liveCrossfader)) {
                 mixerState = mixerState.copy(
                     crossfader = if (wasFading && !fading) liveCrossfader else mixerState.crossfader,
@@ -1086,6 +1133,28 @@ private fun DeckStudioScreen(
             if (ensureEngineReady()) {
                 val dur = mixerState.fadeDurationSeconds
                 val curve = mixerState.fadeCurve
+                val currentX = AudioBridge.nativeGetCrossfader()
+                val outcome = autoFadeTracker.onStartCommand(
+                    newDirection = direction,
+                    newCurve = curve,
+                    newDurationSeconds = dur,
+                    currentCrossfader = currentX
+                )
+                outcome.logEvents.forEach { DiagnosticJournal.write("INFO", it) }
+
+                if (!outcome.shouldStartEngine) {
+                    val targetX = direction.targetCrossfader
+                    val (gA, gB) = DjConsoleMath.evaluateFadeCurve(curve, targetX)
+                    telemetry.updateFadeTelemetry(crossfader = targetX, progress = 1f, gainA = gA, gainB = gB)
+                    mixerState = mixerState.copy(
+                        crossfader = targetX,
+                        fadeDirection = direction,
+                        autoFadeActive = false
+                    )
+                    status = "Crossfader déjà en position cible (${direction.shortLabel})."
+                    return@launch
+                }
+
                 AudioBridge.nativeStartAutoFade(direction.nativeId, dur, curve.nativeId)
                 telemetry.autoFadeProgress = 0f
                 mixerState = mixerState.copy(
@@ -1093,7 +1162,6 @@ private fun DeckStudioScreen(
                     autoFadeActive = true
                 )
                 status = "Transition ${direction.label} · ${curve.label} (${dur.roundToInt()}s)."
-                DiagnosticJournal.write("INFO", "AutoFade START dir=${direction.label} curve=${curve.label} dur=${dur}s")
             }
         }
     }
@@ -1133,7 +1201,9 @@ private fun DeckStudioScreen(
             AudioBridge.nativeSetDeckEq(deckIndex, 1, if (next.enabled) next.midDb else 0f)
             AudioBridge.nativeSetDeckEq(deckIndex, 2, if (next.enabled) next.highDb else 0f)
         }
-        status = "Égaliseur Player ${if (deckIndex == 0) "A" else "B"} : ${if (next.enabled) "ON" else "BYPASS"}."
+        val label = if (deckIndex == 0) "A" else "B"
+        DiagnosticJournal.write("INFO", "EQ Player $label : ${if (next.enabled) "ON" else "BYPASS"} (L=${next.lowDb.roundToInt()} M=${next.midDb.roundToInt()} H=${next.highDb.roundToInt()} dB)")
+        status = "Égaliseur Player $label : ${if (next.enabled) "ON" else "BYPASS"}."
     }
 
     fun handleResetDeckEq(deckIndex: Int) {
@@ -1146,7 +1216,9 @@ private fun DeckStudioScreen(
             AudioBridge.nativeSetDeckGainDb(deckIndex, 0f)
             for (band in 0..2) AudioBridge.nativeSetDeckEq(deckIndex, band, 0f)
         }
-        status = "EQ Player ${if (deckIndex == 0) "A" else "B"} réinitialisé à 0 dB."
+        val label = if (deckIndex == 0) "A" else "B"
+        DiagnosticJournal.write("INFO", "EQ Player $label RESET -> 0 dB (GAIN/LOW/MID/HIGH).")
+        status = "EQ Player $label réinitialisé à 0 dB."
     }
 
     fun handleResetEq() {
@@ -1157,6 +1229,7 @@ private fun DeckStudioScreen(
                 for (band in 0..2) AudioBridge.nativeSetDeckEq(deck, band, 0f)
             }
         }
+        DiagnosticJournal.write("INFO", "EQ & GAIN A+B RESET -> 0 dB.")
         status = "EQ & Gain réinitialisés à 0 dB."
     }
 
@@ -1165,11 +1238,13 @@ private fun DeckStudioScreen(
             val nextMuted = !mixerState.deckAMuted
             mixerState = mixerState.copy(deckAMuted = nextMuted)
             if (engineReady) AudioBridge.nativeSetDeckVolume(0, if (nextMuted) 0f else mixerState.deckAVolume)
+            DiagnosticJournal.write("INFO", "Mixer Player A : ${if (nextMuted) "MUTE" else "ACTIF (${(mixerState.deckAVolume * 100).roundToInt()}%)"}")
             status = "Player A : ${if (nextMuted) "MUTE" else "ACTIF"}."
         } else {
             val nextMuted = !mixerState.deckBMuted
             mixerState = mixerState.copy(deckBMuted = nextMuted)
             if (engineReady) AudioBridge.nativeSetDeckVolume(1, if (nextMuted) 0f else mixerState.deckBVolume)
+            DiagnosticJournal.write("INFO", "Mixer Player B : ${if (nextMuted) "MUTE" else "ACTIF (${(mixerState.deckBVolume * 100).roundToInt()}%)"}")
             status = "Player B : ${if (nextMuted) "MUTE" else "ACTIF"}."
         }
     }
@@ -1178,6 +1253,7 @@ private fun DeckStudioScreen(
         val nextMuted = !mixerState.masterMuted
         mixerState = mixerState.copy(masterMuted = nextMuted)
         if (engineReady) AudioBridge.nativeSetMasterVolume(if (nextMuted) 0f else mixerState.masterVolume)
+        DiagnosticJournal.write("INFO", "Mixer Master : ${if (nextMuted) "MUTE" else "ACTIF (${(mixerState.masterVolume * 100).roundToInt()}%)"}")
         status = "Master : ${if (nextMuted) "MUTE" else "ACTIF"}."
     }
 
@@ -1470,6 +1546,14 @@ private fun DeckStudioScreen(
                     onResetDeckEq = { deck -> handleResetDeckEq(deck) },
                     onCrossfaderChange = { x ->
                         val (gA, gB) = DjConsoleMath.evaluateFadeCurve(mixerState.fadeCurve, x)
+                        if (mixerState.autoFadeActive || autoFadeTracker.isTrackingActive()) {
+                            autoFadeTracker.onCancel(
+                                reason = AutoFadeCancelReason.MANUAL_CROSSFADER_OVERRIDE,
+                                currentCrossfader = x,
+                                gainA = gA,
+                                gainB = gB
+                            )?.let { DiagnosticJournal.write("INFO", it) }
+                        }
                         telemetry.updateFadeTelemetry(crossfader = x, progress = 0f, gainA = gA, gainB = gB)
                         mixerState = mixerState.copy(
                             crossfader = x,
@@ -1483,6 +1567,10 @@ private fun DeckStudioScreen(
                         telemetry.updateFadeTelemetry(crossfader = activeX, progress = telemetry.autoFadeProgress, gainA = gA, gainB = gB)
                         mixerState = mixerState.copy(fadeCurve = curve)
                         if (engineReady) AudioBridge.nativeSetCrossfaderCurve(curve.nativeId)
+                        DiagnosticJournal.write(
+                            "INFO",
+                            "Crossfade curve=${curve.shortLabel} x=${String.format(java.util.Locale.US, "%.2f", activeX)} gA=${(gA * 100).roundToInt()}% gB=${(gB * 100).roundToInt()}%"
+                        )
                         status = "Courbe de fondu : ${curve.label}."
                     },
                     onFadeDurationChange = { sec ->
@@ -1492,13 +1580,20 @@ private fun DeckStudioScreen(
                     onStartAutoFadeDirection = { dir -> handleStartAutoFadeDirection(dir) },
                     onCancelAutoFade = {
                         if (engineReady) AudioBridge.nativeCancelAutoFade()
+                        val stopX = telemetry.crossfaderLive
+                        val (gA, gB) = DjConsoleMath.evaluateFadeCurve(mixerState.fadeCurve, stopX)
+                        autoFadeTracker.onCancel(
+                            reason = AutoFadeCancelReason.USER_STOP,
+                            currentCrossfader = stopX,
+                            gainA = gA,
+                            gainB = gB
+                        )?.let { DiagnosticJournal.write("INFO", it) }
                         telemetry.autoFadeProgress = 0f
                         mixerState = mixerState.copy(
-                            crossfader = telemetry.crossfaderLive,
+                            crossfader = stopX,
                             autoFadeActive = false
                         )
                         status = "Auto Fade annulé · contrôle manuel actif."
-                        DiagnosticJournal.write("INFO", "AutoFade CANCEL (reprise manuelle).")
                     },
                     onDeckGainChange = { deck, db -> handleDeckGainChange(deck, db) },
                     onDeckEqChange = { deck, band, db -> handleDeckEqChange(deck, band, db) },

@@ -76,7 +76,10 @@ public:
     bool isAnySamplePadPlaying() const noexcept;
 
     float getDeckLevel(int deckIndex) const noexcept;
+    float getDeckPreFaderPeak(int deckIndex) const noexcept;
+    float getSampleMixLevel() const noexcept;
     float getMasterLevel() const noexcept;
+    float getMasterLimiterGainReductionDb() const noexcept;
 
     bool isDeckLoaded(int deckIndex) const noexcept;
     double getDeckPositionSeconds(int deckIndex) const noexcept;
@@ -90,14 +93,91 @@ public:
     static float softClipMasterSample(float x) noexcept;
 
 private:
+    /**
+     * 64-bit Transposed Direct Form II Biquad filter (lock-free, zero allocation).
+     * Eliminates 32-bit float low-frequency quantization noise/hum and guarantees
+     * bit-exact unity pass-through when bypassed at 0 dB.
+     */
+    struct Biquad64 {
+        double b0{1.0};
+        double b1{0.0};
+        double b2{0.0};
+        double a1{0.0};
+        double a2{0.0};
+        double z1{0.0};
+        double z2{0.0};
+        bool bypass{true};
+
+        void reset() noexcept {
+            z1 = 0.0;
+            z2 = 0.0;
+        }
+
+        void setUnity() noexcept {
+            b0 = 1.0;
+            b1 = 0.0;
+            b2 = 0.0;
+            a1 = 0.0;
+            a2 = 0.0;
+            bypass = true;
+        }
+
+        void flushDenormals() noexcept {
+            if (z1 > -1e-18 && z1 < 1e-18) z1 = 0.0;
+            if (z2 > -1e-18 && z2 < 1e-18) z2 = 0.0;
+        }
+
+        double process(double x) noexcept {
+            if (bypass) {
+                return x;
+            }
+            const double y = b0 * x + z1;
+            z1 = b1 * x - a1 * y + z2;
+            z2 = b2 * x - a2 * y;
+            return y;
+        }
+    };
+
+    /**
+     * Transparent stereo-linked envelope-following peak limiter (zero allocation).
+     * Preserves 100% unity gain below threshold (no loudness reduction at 0 dB),
+     * catches excessive GAIN / LOW / summed peaks smoothly without square-wave fuzz.
+     */
+    struct StereoPeakLimiter {
+        float envelope{0.0F};
+        float currentGain{1.0F};
+        int holdSamplesRemaining{0};
+        float attackCoeff{0.08F};
+        float releaseCoeff{0.00025F};
+        int holdSamples{350};
+        float threshold{0.92F};
+        float ceiling{0.985F};
+
+        void prepare(double sampleRate, float thresh, float ceil, double attackMs, double holdMs, double releaseMs) noexcept;
+        void reset() noexcept;
+        float processSample(float& l, float& r) noexcept;
+    };
+
     struct DeckChannel {
         juce::AudioTransportSource transport;
         std::unique_ptr<juce::AudioFormatReaderSource> readerSource;
         juce::AudioBuffer<float> buffer;
-        juce::SingleThreadedIIRFilter lowFilter[2];
-        juce::SingleThreadedIIRFilter midFilter[2];
-        juce::SingleThreadedIIRFilter highFilter[2];
-        float smoothedChannelGain{0.85F};
+
+        // 64-bit DSP chain: 28 Hz Subsonic HPF -> 110 Hz Low Shelf -> 1 kHz Mid Peak -> 5 kHz High Shelf
+        Biquad64 subsonicHpf[2];
+        Biquad64 lowFilter[2];
+        Biquad64 midFilter[2];
+        Biquad64 highFilter[2];
+        StereoPeakLimiter channelLimiter;
+
+        // Audio-thread-only smoothed parameters (no zipper noise, no clicks)
+        float smoothedInputGain{1.0F};
+        float smoothedVolume{0.85F};
+        float smoothedLowDb{0.0F};
+        float smoothedMidDb{0.0F};
+        float smoothedHighDb{0.0F};
+        double preparedSampleRate{0.0};
+
         std::atomic<bool> loaded{false};
         std::atomic<float> volume{0.85F};
         std::atomic<float> gainDb{0.0F};
@@ -107,6 +187,7 @@ private:
         std::atomic<bool> eqDirty{true};
         std::atomic<bool> filterResetNeeded{false};
         std::atomic<float> level{0.0F};
+        std::atomic<float> preFaderPeak{0.0F};
         std::atomic<double> cuePositionSeconds{0.0};
     };
 
@@ -143,9 +224,20 @@ private:
     static bool isValidPadIndex(int padIndex) noexcept;
     static bool isAtEndOfTrack(const juce::AudioTransportSource& transport) noexcept;
     static double clampCuePosition(double candidateSeconds, double durationSeconds) noexcept;
-    void updateDeckEqIfNeeded(DeckChannel& deck, double sampleRate) noexcept;
-    void processDeckChunk(DeckChannel& deck, int numSamples, double sampleRate, float smoothAlpha, float& peakOut) noexcept;
-    void mixSamplePadsIntoChunk(int numSamples, double outputSampleRate, float smoothAlpha) noexcept;
+    static void configureHighPass64(Biquad64& filter, double sampleRate, double cutoffHz, double q) noexcept;
+    static void configureLowShelf64(Biquad64& filter, double sampleRate, double cutoffHz, double q, double gainDb) noexcept;
+    static void configurePeak64(Biquad64& filter, double sampleRate, double centerHz, double q, double gainDb) noexcept;
+    static void configureHighShelf64(Biquad64& filter, double sampleRate, double cutoffHz, double q, double gainDb) noexcept;
+    void updateDeckFilters(DeckChannel& deck, double sampleRate, bool forceUpdate) noexcept;
+    void processDeckChunk(
+        DeckChannel& deck,
+        int numSamples,
+        double sampleRate,
+        float smoothAlpha,
+        float& postFaderPeakOut,
+        float& preFaderPeakOut
+    ) noexcept;
+    void mixSamplePadsIntoChunk(int numSamples, double outputSampleRate, float smoothAlpha, float& samplePeakOut) noexcept;
 
     void prepareToPlay(int samplesPerBlockExpected, double sampleRate) override;
     void releaseResources() override;
@@ -160,10 +252,12 @@ private:
     DeckChannel deckB;
     std::array<SamplePadChannel, kNumSamplePads> samplePads;
     juce::AudioBuffer<float> sampleMixBuffer;
+    StereoPeakLimiter masterLimiter;
 
     std::atomic<double> currentSampleRate{44100.0};
     std::atomic<float> crossfader{0.5F};
     std::atomic<int> crossfaderCurve{static_cast<int>(FadeCurve::ConstantPower)};
+    std::atomic<std::uint64_t> manualCrossfaderSeq{0};
     std::atomic<bool> autoFadeActive{false};
     std::atomic<float> autoFadeStartX{0.5F};
     std::atomic<float> autoFadeTargetX{1.0F};
@@ -186,6 +280,8 @@ private:
 
     std::atomic<float> masterVolume{0.85F};
     std::atomic<float> masterLevel{0.0F};
+    std::atomic<float> sampleMixLevel{0.0F};
+    std::atomic<float> masterLimiterGainReductionDb{0.0F};
     std::atomic<bool> juceInitialised{false};
     std::atomic<bool> audioRunning{false};
 };

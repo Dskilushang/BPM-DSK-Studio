@@ -182,6 +182,24 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetMasterLevel(
     return getAudioEngine().getMasterLevel();
 }
 
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckPreFaderPeak(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckPreFaderPeak(deckIndex);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetSampleMixLevel(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getSampleMixLevel();
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetMasterLimiterGainReductionDb(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getMasterLimiterGainReductionDb();
+}
+
 extern "C" JNIEXPORT jdouble JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckPositionSeconds(
     JNIEnv*, jobject, jint deckIndex) {

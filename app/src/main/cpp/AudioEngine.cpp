@@ -14,19 +14,34 @@ constexpr float kMinEqDb = -18.0F;
 constexpr float kMaxEqDb = 12.0F;
 constexpr float kMinFadeDurationSec = 1.0F;
 constexpr float kMaxFadeDurationSec = 30.0F;
-constexpr double kLowShelfHz = 250.0;
+
+// Authentic DJ 3-band EQ frequencies + subsonic DC/rumble protection
+constexpr double kPi64 = 3.14159265358979323846;
+constexpr double kSubsonicHpfHz = 28.0;
+constexpr double kLowShelfHz = 110.0;
 constexpr double kMidPeakHz = 1000.0;
-constexpr double kHighShelfHz = 4000.0;
-constexpr double kShelfQ = 0.7071;
-constexpr double kMidQ = 0.8;
+constexpr double kHighShelfHz = 5000.0;
+constexpr double kButterworthQ = 0.70710678118654752440;
+constexpr double kMidQ = 0.85;
+constexpr double kEqUnityDeadbandDb = 0.05;
+constexpr float kEqMaxStepDbPerSubBlock = 0.45F;
+constexpr int kEqSubBlockSamples = 32;
+
 constexpr double kEndOfTrackToleranceSeconds = 0.05;
 constexpr double kGainSmoothingTimeSeconds = 0.008;
 constexpr double kMaxSamplePadSeconds = 60.0;
-constexpr float kSoftClipThreshold = 0.85F;
-constexpr float kSoftClipHeadroom = 0.15F;
+constexpr float kSoftClipThreshold = 0.92F;
+constexpr float kSoftClipHeadroom = 0.075F;
 
 float dbToLinear(float db) noexcept {
     return std::pow(10.0F, db / 20.0F);
+}
+
+float linearToDb(float linear) noexcept {
+    if (linear <= 1e-6F) {
+        return -120.0F;
+    }
+    return 20.0F * std::log10(linear);
 }
 
 void updateMeterLevel(std::atomic<float>& target, float blockPeak) noexcept {
@@ -36,6 +51,58 @@ void updateMeterLevel(std::atomic<float>& target, float blockPeak) noexcept {
     target.store(smoothed < 0.001F ? 0.0F : smoothed, std::memory_order_relaxed);
 }
 } // namespace
+
+void AudioEngine::StereoPeakLimiter::prepare(
+    double sampleRate,
+    float thresh,
+    float ceil,
+    double attackMs,
+    double holdMs,
+    double releaseMs
+) noexcept {
+    const double sr = std::max(8000.0, sampleRate);
+    threshold = thresh;
+    ceiling = ceil;
+    attackCoeff = static_cast<float>(1.0 - std::exp(-1.0 / std::max(1.0, (attackMs * 0.001) * sr)));
+    releaseCoeff = static_cast<float>(1.0 - std::exp(-1.0 / std::max(1.0, (releaseMs * 0.001) * sr)));
+    holdSamples = std::max(0, static_cast<int>(std::llround((holdMs * 0.001) * sr)));
+    reset();
+}
+
+void AudioEngine::StereoPeakLimiter::reset() noexcept {
+    envelope = 0.0F;
+    currentGain = 1.0F;
+    holdSamplesRemaining = 0;
+}
+
+float AudioEngine::StereoPeakLimiter::processSample(float& l, float& r) noexcept {
+    const float peak = std::max(std::fabs(l), std::fabs(r));
+    if (peak > envelope) {
+        envelope += attackCoeff * (peak - envelope);
+        holdSamplesRemaining = holdSamples;
+    } else if (holdSamplesRemaining > 0) {
+        --holdSamplesRemaining;
+    } else {
+        envelope += releaseCoeff * (peak - envelope);
+    }
+
+    float targetGain = 1.0F;
+    if (envelope > threshold) {
+        targetGain = ceiling / std::max(envelope, ceiling);
+    }
+    const float instantRequired = (peak > ceiling) ? (ceiling / peak) : 1.0F;
+    const float desiredGain = std::min(targetGain, instantRequired);
+
+    if (desiredGain < currentGain) {
+        currentGain = desiredGain;
+    } else {
+        currentGain += releaseCoeff * (desiredGain - currentGain);
+    }
+
+    l = std::clamp(l * currentGain, -0.995F, 0.995F);
+    r = std::clamp(r * currentGain, -0.995F, 0.995F);
+    return currentGain;
+}
 
 AudioEngine::~AudioEngine() {
     shutdown();
@@ -89,6 +156,91 @@ void AudioEngine::evaluateFadeCurve(int curveMode, float rawX, float& outGainA, 
             break;
         }
     }
+}
+
+void AudioEngine::configureHighPass64(Biquad64& filter, double sampleRate, double cutoffHz, double q) noexcept {
+    const double sr = std::max(8000.0, sampleRate);
+    const double fc = std::clamp(cutoffHz, 10.0, sr * 0.45);
+    const double w0 = 2.0 * kPi64 * fc / sr;
+    const double cosw = std::cos(w0);
+    const double sinw = std::sin(w0);
+    const double alpha = sinw / (2.0 * std::max(0.1, q));
+    const double a0 = 1.0 + alpha;
+
+    filter.b0 = ((1.0 + cosw) * 0.5) / a0;
+    filter.b1 = (-(1.0 + cosw)) / a0;
+    filter.b2 = filter.b0;
+    filter.a1 = (-2.0 * cosw) / a0;
+    filter.a2 = (1.0 - alpha) / a0;
+    filter.bypass = false;
+}
+
+void AudioEngine::configureLowShelf64(Biquad64& filter, double sampleRate, double cutoffHz, double q, double gainDb) noexcept {
+    if (std::fabs(gainDb) < kEqUnityDeadbandDb) {
+        filter.setUnity();
+        return;
+    }
+    const double sr = std::max(8000.0, sampleRate);
+    const double fc = std::clamp(cutoffHz, 20.0, sr * 0.45);
+    const double A = std::pow(10.0, gainDb / 40.0);
+    const double w0 = 2.0 * kPi64 * fc / sr;
+    const double cosw = std::cos(w0);
+    const double sinw = std::sin(w0);
+    const double alpha = sinw / (2.0 * std::max(0.1, q));
+    const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+
+    const double a0 = (A + 1.0) + (A - 1.0) * cosw + twoSqrtAAlpha;
+    filter.b0 = (A * ((A + 1.0) - (A - 1.0) * cosw + twoSqrtAAlpha)) / a0;
+    filter.b1 = (2.0 * A * ((A - 1.0) - (A + 1.0) * cosw)) / a0;
+    filter.b2 = (A * ((A + 1.0) - (A - 1.0) * cosw - twoSqrtAAlpha)) / a0;
+    filter.a1 = (-2.0 * ((A - 1.0) + (A + 1.0) * cosw)) / a0;
+    filter.a2 = ((A + 1.0) + (A - 1.0) * cosw - twoSqrtAAlpha) / a0;
+    filter.bypass = false;
+}
+
+void AudioEngine::configurePeak64(Biquad64& filter, double sampleRate, double centerHz, double q, double gainDb) noexcept {
+    if (std::fabs(gainDb) < kEqUnityDeadbandDb) {
+        filter.setUnity();
+        return;
+    }
+    const double sr = std::max(8000.0, sampleRate);
+    const double fc = std::clamp(centerHz, 40.0, sr * 0.45);
+    const double A = std::pow(10.0, gainDb / 40.0);
+    const double w0 = 2.0 * kPi64 * fc / sr;
+    const double cosw = std::cos(w0);
+    const double sinw = std::sin(w0);
+    const double alpha = sinw / (2.0 * std::max(0.1, q));
+
+    const double a0 = 1.0 + alpha / A;
+    filter.b0 = (1.0 + alpha * A) / a0;
+    filter.b1 = (-2.0 * cosw) / a0;
+    filter.b2 = (1.0 - alpha * A) / a0;
+    filter.a1 = (-2.0 * cosw) / a0;
+    filter.a2 = (1.0 - alpha / A) / a0;
+    filter.bypass = false;
+}
+
+void AudioEngine::configureHighShelf64(Biquad64& filter, double sampleRate, double cutoffHz, double q, double gainDb) noexcept {
+    if (std::fabs(gainDb) < kEqUnityDeadbandDb) {
+        filter.setUnity();
+        return;
+    }
+    const double sr = std::max(8000.0, sampleRate);
+    const double fc = std::clamp(cutoffHz, 200.0, sr * 0.45);
+    const double A = std::pow(10.0, gainDb / 40.0);
+    const double w0 = 2.0 * kPi64 * fc / sr;
+    const double cosw = std::cos(w0);
+    const double sinw = std::sin(w0);
+    const double alpha = sinw / (2.0 * std::max(0.1, q));
+    const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+
+    const double a0 = (A + 1.0) - (A - 1.0) * cosw + twoSqrtAAlpha;
+    filter.b0 = (A * ((A + 1.0) + (A - 1.0) * cosw + twoSqrtAAlpha)) / a0;
+    filter.b1 = (-2.0 * A * ((A - 1.0) + (A + 1.0) * cosw)) / a0;
+    filter.b2 = (A * ((A + 1.0) + (A - 1.0) * cosw - twoSqrtAAlpha)) / a0;
+    filter.a1 = (2.0 * ((A - 1.0) - (A + 1.0) * cosw)) / a0;
+    filter.a2 = ((A + 1.0) - (A - 1.0) * cosw - twoSqrtAAlpha) / a0;
+    filter.bypass = false;
 }
 
 void AudioEngine::initialise() {
@@ -181,6 +333,7 @@ std::string AudioEngine::loadDeck(int deckIndex, const std::string& filePath) {
     deck.cuePositionSeconds.store(0.0, std::memory_order_release);
     deck.filterResetNeeded.store(true, std::memory_order_release);
     deck.level.store(0.0F, std::memory_order_relaxed);
+    deck.preFaderPeak.store(0.0F, std::memory_order_relaxed);
     deck.loaded.store(true, std::memory_order_release);
 
     return {};
@@ -222,7 +375,6 @@ std::string AudioEngine::loadSamplePadFromBytes(int padIndex, const void* data, 
     const int currentSlot = pad.activeSlot.load(std::memory_order_acquire);
     const int nextSlot = (currentSlot == 0) ? 1 : 0;
 
-    // Wait briefly if audio thread happens to still be reading nextSlot (never blocks audio thread)
     for (int attempt = 0; attempt < 50 && pad.audioReadingSlot.load(std::memory_order_acquire) == nextSlot; ++attempt) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -240,7 +392,6 @@ std::string AudioEngine::loadSamplePadFromBytes(int padIndex, const void* data, 
     targetSlot.numSamples = framesToRead;
     targetSlot.sampleRate = sourceRate;
 
-    // Stop current playback smoothly and publish new slot lock-free
     pad.pendingCommand.store(2, std::memory_order_release);
     pad.commandSeq.fetch_add(1, std::memory_order_release);
     pad.durationSeconds.store(static_cast<double>(framesToRead) / sourceRate, std::memory_order_release);
@@ -444,6 +595,7 @@ void AudioEngine::stopDeck(int deckIndex) {
     deck.transport.stop();
     deck.transport.setPosition(0.0);
     deck.level.store(0.0F, std::memory_order_relaxed);
+    deck.preFaderPeak.store(0.0F, std::memory_order_relaxed);
 }
 
 double AudioEngine::cueDeck(int deckIndex) {
@@ -463,6 +615,7 @@ double AudioEngine::cueDeck(int deckIndex) {
         deck.cuePositionSeconds.store(cuePos, std::memory_order_release);
         deck.transport.setPosition(cuePos);
         deck.level.store(0.0F, std::memory_order_relaxed);
+        deck.preFaderPeak.store(0.0F, std::memory_order_relaxed);
         return cuePos;
     }
 
@@ -503,17 +656,31 @@ double AudioEngine::getDeckCueSeconds(int deckIndex) const noexcept {
 }
 
 void AudioEngine::setCrossfader(float value) noexcept {
+    const auto clamped = std::clamp(value, 0.0F, 1.0F);
+    manualCrossfaderSeq.fetch_add(1, std::memory_order_release);
     autoFadeActive.store(false, std::memory_order_release);
     autoFadeProgress.store(0.0F, std::memory_order_relaxed);
-    crossfader.store(std::clamp(value, 0.0F, 1.0F), std::memory_order_relaxed);
+    crossfader.store(clamped, std::memory_order_release);
+
+    float gA = 0.0F;
+    float gB = 0.0F;
+    evaluateFadeCurve(crossfaderCurve.load(std::memory_order_relaxed), clamped, gA, gB);
+    lastFadeGainA.store(gA, std::memory_order_relaxed);
+    lastFadeGainB.store(gB, std::memory_order_relaxed);
 }
 
 float AudioEngine::getCrossfader() const noexcept {
-    return crossfader.load(std::memory_order_relaxed);
+    return crossfader.load(std::memory_order_acquire);
 }
 
 void AudioEngine::setCrossfaderCurve(int curveMode) noexcept {
-    crossfaderCurve.store(std::clamp(curveMode, 0, 4), std::memory_order_relaxed);
+    const auto clampedCurve = std::clamp(curveMode, 0, 4);
+    crossfaderCurve.store(clampedCurve, std::memory_order_relaxed);
+    float gA = 0.0F;
+    float gB = 0.0F;
+    evaluateFadeCurve(clampedCurve, crossfader.load(std::memory_order_acquire), gA, gB);
+    lastFadeGainA.store(gA, std::memory_order_relaxed);
+    lastFadeGainB.store(gB, std::memory_order_relaxed);
 }
 
 int AudioEngine::getCrossfaderCurve() const noexcept {
@@ -524,15 +691,20 @@ void AudioEngine::startAutoFade(int direction, float durationSeconds, int curveM
     const auto clampedCurve = std::clamp(curveMode, 0, 4);
     const auto clampedDuration = std::clamp(durationSeconds, kMinFadeDurationSec, kMaxFadeDurationSec);
     const auto targetX = (direction == 0) ? 1.0F : 0.0F;
-    const auto startX = crossfader.load(std::memory_order_relaxed);
+    const auto startX = crossfader.load(std::memory_order_acquire);
 
     crossfaderCurve.store(clampedCurve, std::memory_order_relaxed);
     autoFadeDurationSeconds.store(clampedDuration, std::memory_order_relaxed);
 
-    if (std::fabs(targetX - startX) < 0.001F) {
+    if (std::fabs(targetX - startX) < 0.005F) {
         autoFadeActive.store(false, std::memory_order_release);
-        crossfader.store(targetX, std::memory_order_relaxed);
+        crossfader.store(targetX, std::memory_order_release);
         autoFadeProgress.store(1.0F, std::memory_order_relaxed);
+        float gA = 0.0F;
+        float gB = 0.0F;
+        evaluateFadeCurve(clampedCurve, targetX, gA, gB);
+        lastFadeGainA.store(gA, std::memory_order_relaxed);
+        lastFadeGainB.store(gB, std::memory_order_relaxed);
         return;
     }
 
@@ -544,6 +716,7 @@ void AudioEngine::startAutoFade(int direction, float durationSeconds, int curveM
 }
 
 void AudioEngine::cancelAutoFade() noexcept {
+    manualCrossfaderSeq.fetch_add(1, std::memory_order_release);
     autoFadeActive.store(false, std::memory_order_release);
     autoFadeProgress.store(0.0F, std::memory_order_relaxed);
 }
@@ -614,8 +787,23 @@ float AudioEngine::getDeckLevel(int deckIndex) const noexcept {
     return deckFor(deckIndex).level.load(std::memory_order_relaxed);
 }
 
+float AudioEngine::getDeckPreFaderPeak(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) {
+        return 0.0F;
+    }
+    return deckFor(deckIndex).preFaderPeak.load(std::memory_order_relaxed);
+}
+
+float AudioEngine::getSampleMixLevel() const noexcept {
+    return sampleMixLevel.load(std::memory_order_relaxed);
+}
+
 float AudioEngine::getMasterLevel() const noexcept {
     return masterLevel.load(std::memory_order_relaxed);
+}
+
+float AudioEngine::getMasterLimiterGainReductionDb() const noexcept {
+    return masterLimiterGainReductionDb.load(std::memory_order_relaxed);
 }
 
 bool AudioEngine::isDeckLoaded(int deckIndex) const noexcept {
@@ -647,6 +835,7 @@ void AudioEngine::seekDeck(int deckIndex, double positionSeconds) {
     auto& deck = deckFor(deckIndex);
     const auto duration = std::max(0.0, deck.transport.getLengthInSeconds());
     deck.transport.setPosition(std::clamp(positionSeconds, 0.0, duration));
+    deck.filterResetNeeded.store(true, std::memory_order_release);
 }
 
 bool AudioEngine::isDeckPlaying(int deckIndex) const noexcept {
@@ -667,7 +856,11 @@ void AudioEngine::shutdown() {
     deckB.transport.stop();
     deckA.level.store(0.0F, std::memory_order_relaxed);
     deckB.level.store(0.0F, std::memory_order_relaxed);
+    deckA.preFaderPeak.store(0.0F, std::memory_order_relaxed);
+    deckB.preFaderPeak.store(0.0F, std::memory_order_relaxed);
+    sampleMixLevel.store(0.0F, std::memory_order_relaxed);
     masterLevel.store(0.0F, std::memory_order_relaxed);
+    masterLimiterGainReductionDb.store(0.0F, std::memory_order_relaxed);
 
     if (deviceManager) {
         deviceManager->removeAudioCallback(&sourcePlayer);
@@ -704,25 +897,63 @@ void AudioEngine::shutdown() {
     __android_log_print(ANDROID_LOG_INFO, "BPMDSK-Audio", "Audio engine shutdown complete.");
 }
 
-void AudioEngine::updateDeckEqIfNeeded(DeckChannel& deck, double sampleRate) noexcept {
-    if (!deck.eqDirty.exchange(false, std::memory_order_acq_rel)) {
-        return;
+void AudioEngine::updateDeckFilters(DeckChannel& deck, double sampleRate, bool forceUpdate) noexcept {
+    const auto safeRate = std::max(8000.0, sampleRate);
+    const bool rateChanged = std::fabs(deck.preparedSampleRate - safeRate) > 1.0;
+
+    if (rateChanged) {
+        deck.preparedSampleRate = safeRate;
+        for (int ch = 0; ch < 2; ++ch) {
+            configureHighPass64(deck.subsonicHpf[ch], safeRate, kSubsonicHpfHz, kButterworthQ);
+        }
+        forceUpdate = true;
     }
 
-    const auto safeRate = std::max(8000.0, sampleRate);
-    const auto maxFreq = safeRate * 0.45;
-    const auto lowGain = dbToLinear(deck.eqLowDb.load(std::memory_order_relaxed));
-    const auto midGain = dbToLinear(deck.eqMidDb.load(std::memory_order_relaxed));
-    const auto highGain = dbToLinear(deck.eqHighDb.load(std::memory_order_relaxed));
+    const float targetLow = deck.eqLowDb.load(std::memory_order_relaxed);
+    const float targetMid = deck.eqMidDb.load(std::memory_order_relaxed);
+    const float targetHigh = deck.eqHighDb.load(std::memory_order_relaxed);
 
-    const auto lowCoeff = juce::IIRCoefficients::makeLowShelf(safeRate, std::min(kLowShelfHz, maxFreq), kShelfQ, lowGain);
-    const auto midCoeff = juce::IIRCoefficients::makePeakFilter(safeRate, std::min(kMidPeakHz, maxFreq), kMidQ, midGain);
-    const auto highCoeff = juce::IIRCoefficients::makeHighShelf(safeRate, std::min(kHighShelfHz, maxFreq), kShelfQ, highGain);
+    auto stepToward = [](float current, float target, float maxDelta) noexcept -> float {
+        const float diff = target - current;
+        if (std::fabs(diff) <= maxDelta) {
+            return target;
+        }
+        return current + (diff > 0.0F ? maxDelta : -maxDelta);
+    };
 
-    for (int ch = 0; ch < 2; ++ch) {
-        deck.lowFilter[ch].setCoefficients(lowCoeff);
-        deck.midFilter[ch].setCoefficients(midCoeff);
-        deck.highFilter[ch].setCoefficients(highCoeff);
+    const float nextLow = forceUpdate ? targetLow : stepToward(deck.smoothedLowDb, targetLow, kEqMaxStepDbPerSubBlock);
+    const float nextMid = forceUpdate ? targetMid : stepToward(deck.smoothedMidDb, targetMid, kEqMaxStepDbPerSubBlock);
+    const float nextHigh = forceUpdate ? targetHigh : stepToward(deck.smoothedHighDb, targetHigh, kEqMaxStepDbPerSubBlock);
+
+    const bool lowChanged = forceUpdate || std::fabs(nextLow - deck.smoothedLowDb) > 1e-4F;
+    const bool midChanged = forceUpdate || std::fabs(nextMid - deck.smoothedMidDb) > 1e-4F;
+    const bool highChanged = forceUpdate || std::fabs(nextHigh - deck.smoothedHighDb) > 1e-4F;
+
+    if (lowChanged) {
+        deck.smoothedLowDb = nextLow;
+        for (int ch = 0; ch < 2; ++ch) {
+            configureLowShelf64(deck.lowFilter[ch], safeRate, kLowShelfHz, kButterworthQ, static_cast<double>(nextLow));
+        }
+    }
+    if (midChanged) {
+        deck.smoothedMidDb = nextMid;
+        for (int ch = 0; ch < 2; ++ch) {
+            configurePeak64(deck.midFilter[ch], safeRate, kMidPeakHz, kMidQ, static_cast<double>(nextMid));
+        }
+    }
+    if (highChanged) {
+        deck.smoothedHighDb = nextHigh;
+        for (int ch = 0; ch < 2; ++ch) {
+            configureHighShelf64(deck.highFilter[ch], safeRate, kHighShelfHz, kButterworthQ, static_cast<double>(nextHigh));
+        }
+    }
+
+    const bool settled =
+        std::fabs(deck.smoothedLowDb - targetLow) <= 1e-4F &&
+        std::fabs(deck.smoothedMidDb - targetMid) <= 1e-4F &&
+        std::fabs(deck.smoothedHighDb - targetHigh) <= 1e-4F;
+    if (settled) {
+        deck.eqDirty.store(false, std::memory_order_release);
     }
 }
 
@@ -731,7 +962,8 @@ void AudioEngine::processDeckChunk(
     int numSamples,
     double sampleRate,
     float smoothAlpha,
-    float& peakOut
+    float& postFaderPeakOut,
+    float& preFaderPeakOut
 ) noexcept {
     deck.buffer.clear(0, numSamples);
     juce::AudioSourceChannelInfo deckInfo(&deck.buffer, 0, numSamples);
@@ -739,40 +971,91 @@ void AudioEngine::processDeckChunk(
 
     if (deck.filterResetNeeded.exchange(false, std::memory_order_acq_rel)) {
         for (int ch = 0; ch < 2; ++ch) {
+            deck.subsonicHpf[ch].reset();
             deck.lowFilter[ch].reset();
             deck.midFilter[ch].reset();
             deck.highFilter[ch].reset();
         }
+        deck.channelLimiter.reset();
+        updateDeckFilters(deck, sampleRate, true);
     }
-    updateDeckEqIfNeeded(deck, sampleRate);
 
-    const auto targetChannelGain = deck.volume.load(std::memory_order_relaxed) *
-        dbToLinear(deck.gainDb.load(std::memory_order_relaxed));
+    const float targetInputGain = dbToLinear(deck.gainDb.load(std::memory_order_relaxed));
+    const float targetVolume = deck.volume.load(std::memory_order_relaxed);
+    float inputGain = deck.smoothedInputGain;
+    float chanVolume = deck.smoothedVolume;
 
     auto* left = deck.buffer.getWritePointer(0);
     auto* right = deck.buffer.getWritePointer(1);
-    deck.lowFilter[0].processSamples(left, numSamples);
-    deck.midFilter[0].processSamples(left, numSamples);
-    deck.highFilter[0].processSamples(left, numSamples);
-    deck.lowFilter[1].processSamples(right, numSamples);
-    deck.midFilter[1].processSamples(right, numSamples);
-    deck.highFilter[1].processSamples(right, numSamples);
+    float prePeak = 0.0F;
+    float postPeak = 0.0F;
 
-    float gain = deck.smoothedChannelGain;
-    float peak = 0.0F;
-    for (int i = 0; i < numSamples; ++i) {
-        gain += smoothAlpha * (targetChannelGain - gain);
-        const auto lVal = left[i] * gain;
-        const auto rVal = right[i] * gain;
-        left[i] = lVal;
-        right[i] = rVal;
-        peak = std::max(peak, std::max(std::fabs(lVal), std::fabs(rVal)));
+    int offset = 0;
+    while (offset < numSamples) {
+        const int subCount = std::min(kEqSubBlockSamples, numSamples - offset);
+        if (deck.eqDirty.load(std::memory_order_acquire) || std::fabs(deck.preparedSampleRate - sampleRate) > 1.0) {
+            updateDeckFilters(deck, sampleRate, false);
+        }
+
+        for (int i = 0; i < subCount; ++i) {
+            const int idx = offset + i;
+            inputGain += smoothAlpha * (targetInputGain - inputGain);
+            chanVolume += smoothAlpha * (targetVolume - chanVolume);
+
+            // Stage 1: Input Trim (GAIN) in floating-point headroom
+            double sL = static_cast<double>(left[idx]) * static_cast<double>(inputGain);
+            double sR = static_cast<double>(right[idx]) * static_cast<double>(inputGain);
+
+            // Stage 2: 28 Hz Subsonic HPF (removes DC / sub-bass rumble before LOW boost)
+            sL = deck.subsonicHpf[0].process(sL);
+            sR = deck.subsonicHpf[1].process(sR);
+
+            // Stage 3: 64-bit 3-Band DJ EQ (exact unity bypass at 0 dB)
+            sL = deck.lowFilter[0].process(sL);
+            sL = deck.midFilter[0].process(sL);
+            sL = deck.highFilter[0].process(sL);
+
+            sR = deck.lowFilter[1].process(sR);
+            sR = deck.midFilter[1].process(sR);
+            sR = deck.highFilter[1].process(sR);
+
+            float fL = static_cast<float>(sL);
+            float fR = static_cast<float>(sR);
+            prePeak = std::max(prePeak, std::max(std::fabs(fL), std::fabs(fR)));
+
+            // Stage 4: Transparent per-channel peak limiter (unity <= 0.94, prevents GAIN/LOW from clipping or pumping other deck)
+            deck.channelLimiter.processSample(fL, fR);
+
+            // Stage 5: Channel Volume Fader (0..1)
+            fL *= chanVolume;
+            fR *= chanVolume;
+            left[idx] = fL;
+            right[idx] = fR;
+            postPeak = std::max(postPeak, std::max(std::fabs(fL), std::fabs(fR)));
+        }
+
+        offset += subCount;
     }
-    deck.smoothedChannelGain = gain;
-    peakOut = peak;
+
+    for (int ch = 0; ch < 2; ++ch) {
+        deck.subsonicHpf[ch].flushDenormals();
+        deck.lowFilter[ch].flushDenormals();
+        deck.midFilter[ch].flushDenormals();
+        deck.highFilter[ch].flushDenormals();
+    }
+
+    deck.smoothedInputGain = inputGain;
+    deck.smoothedVolume = chanVolume;
+    preFaderPeakOut = prePeak;
+    postFaderPeakOut = postPeak;
 }
 
-void AudioEngine::mixSamplePadsIntoChunk(int numSamples, double outputSampleRate, float smoothAlpha) noexcept {
+void AudioEngine::mixSamplePadsIntoChunk(
+    int numSamples,
+    double outputSampleRate,
+    float smoothAlpha,
+    float& samplePeakOut
+) noexcept {
     sampleMixBuffer.clear(0, numSamples);
     auto* mixL = sampleMixBuffer.getWritePointer(0);
     auto* mixR = sampleMixBuffer.getWritePointer(1);
@@ -806,7 +1089,6 @@ void AudioEngine::mixSamplePadsIntoChunk(int numSamples, double outputSampleRate
             continue;
         }
 
-        // Lock-free slot guard: publish slot before reading and re-verify activeSlot
         pad.audioReadingSlot.store(active, std::memory_order_release);
         if (pad.activeSlot.load(std::memory_order_acquire) != active) {
             pad.audioReadingSlot.store(-1, std::memory_order_release);
@@ -884,6 +1166,12 @@ void AudioEngine::mixSamplePadsIntoChunk(int numSamples, double outputSampleRate
         pad.audioReadingSlot.store(-1, std::memory_order_release);
         pad.playingState.store(pad.playing && !pad.fadingOut, std::memory_order_relaxed);
     }
+
+    float peak = 0.0F;
+    for (int i = 0; i < numSamples; ++i) {
+        peak = std::max(peak, std::max(std::fabs(mixL[i]), std::fabs(mixR[i])));
+    }
+    samplePeakOut = peak;
 }
 
 void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) {
@@ -894,17 +1182,37 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) 
     gainSmoothingAlpha = static_cast<float>(1.0 - std::exp(-1.0 / (kGainSmoothingTimeSeconds * actualSampleRate)));
     evaluateFadeCurve(
         crossfaderCurve.load(std::memory_order_relaxed),
-        crossfader.load(std::memory_order_relaxed),
+        crossfader.load(std::memory_order_acquire),
         smoothedFadeGainA,
         smoothedFadeGainB
     );
     lastFadeGainA.store(smoothedFadeGainA, std::memory_order_relaxed);
     lastFadeGainB.store(smoothedFadeGainB, std::memory_order_relaxed);
     smoothedMasterGain = masterVolume.load(std::memory_order_relaxed);
-    deckA.smoothedChannelGain = deckA.volume.load(std::memory_order_relaxed) *
-        dbToLinear(deckA.gainDb.load(std::memory_order_relaxed));
-    deckB.smoothedChannelGain = deckB.volume.load(std::memory_order_relaxed) *
-        dbToLinear(deckB.gainDb.load(std::memory_order_relaxed));
+
+    auto prepareDeckDsp = [actualSampleRate](DeckChannel& deck) {
+        deck.smoothedInputGain = dbToLinear(deck.gainDb.load(std::memory_order_relaxed));
+        deck.smoothedVolume = deck.volume.load(std::memory_order_relaxed);
+        deck.smoothedLowDb = deck.eqLowDb.load(std::memory_order_relaxed);
+        deck.smoothedMidDb = deck.eqMidDb.load(std::memory_order_relaxed);
+        deck.smoothedHighDb = deck.eqHighDb.load(std::memory_order_relaxed);
+        deck.preparedSampleRate = 0.0;
+        for (int ch = 0; ch < 2; ++ch) {
+            deck.subsonicHpf[ch].reset();
+            deck.lowFilter[ch].reset();
+            deck.midFilter[ch].reset();
+            deck.highFilter[ch].reset();
+        }
+        deck.channelLimiter.prepare(actualSampleRate, 0.94F, 0.985F, 0.30, 6.0, 85.0);
+        deck.eqDirty.store(true, std::memory_order_release);
+    };
+
+    prepareDeckDsp(deckA);
+    prepareDeckDsp(deckB);
+    updateDeckFilters(deckA, actualSampleRate, true);
+    updateDeckFilters(deckB, actualSampleRate, true);
+    masterLimiter.prepare(actualSampleRate, 0.92F, 0.985F, 0.25, 8.0, 95.0);
+
     for (auto& pad : samplePads) {
         pad.smoothedVolume = pad.volume.load(std::memory_order_relaxed);
     }
@@ -912,17 +1220,6 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) 
     deckA.buffer.setSize(2, capacity, false, false, true);
     deckB.buffer.setSize(2, capacity, false, false, true);
     sampleMixBuffer.setSize(2, capacity, false, false, true);
-
-    for (int ch = 0; ch < 2; ++ch) {
-        deckA.lowFilter[ch].reset();
-        deckA.midFilter[ch].reset();
-        deckA.highFilter[ch].reset();
-        deckB.lowFilter[ch].reset();
-        deckB.midFilter[ch].reset();
-        deckB.highFilter[ch].reset();
-    }
-    deckA.eqDirty.store(true, std::memory_order_release);
-    deckB.eqDirty.store(true, std::memory_order_release);
 
     deckA.transport.prepareToPlay(capacity, actualSampleRate);
     deckB.transport.prepareToPlay(capacity, actualSampleRate);
@@ -961,22 +1258,32 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
 
     float deckABlockPeak = 0.0F;
     float deckBBlockPeak = 0.0F;
+    float deckAPrePeak = 0.0F;
+    float deckBPrePeak = 0.0F;
+    float sampleBlockPeak = 0.0F;
     float masterBlockPeak = 0.0F;
+    float minMasterLimiterGain = 1.0F;
 
     int processed = 0;
     while (processed < info.numSamples) {
         const auto chunkSize = std::min(info.numSamples - processed, bufferCapacity);
 
         float chunkPeakA = 0.0F;
+        float chunkPrePeakA = 0.0F;
         float chunkPeakB = 0.0F;
-        processDeckChunk(deckA, chunkSize, safeRate, alpha, chunkPeakA);
-        processDeckChunk(deckB, chunkSize, safeRate, alpha, chunkPeakB);
+        float chunkPrePeakB = 0.0F;
+        float chunkSamplePeak = 0.0F;
+        processDeckChunk(deckA, chunkSize, safeRate, alpha, chunkPeakA, chunkPrePeakA);
+        processDeckChunk(deckB, chunkSize, safeRate, alpha, chunkPeakB, chunkPrePeakB);
         deckABlockPeak = std::max(deckABlockPeak, chunkPeakA);
         deckBBlockPeak = std::max(deckBBlockPeak, chunkPeakB);
+        deckAPrePeak = std::max(deckAPrePeak, chunkPrePeakA);
+        deckBPrePeak = std::max(deckBPrePeak, chunkPrePeakB);
 
-        // Mix all 9 independent Sample Pads into sampleMixBuffer (zero locks, zero allocations)
-        mixSamplePadsIntoChunk(chunkSize, safeRate, alpha);
+        mixSamplePadsIntoChunk(chunkSize, safeRate, alpha, chunkSamplePeak);
+        sampleBlockPeak = std::max(sampleBlockPeak, chunkSamplePeak);
 
+        const auto manualSeqBefore = manualCrossfaderSeq.load(std::memory_order_acquire);
         const auto fading = autoFadeActive.load(std::memory_order_acquire);
         const auto curve = crossfaderCurve.load(std::memory_order_relaxed);
         const auto* aL = deckA.buffer.getReadPointer(0);
@@ -1022,27 +1329,33 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
                 smoothedFadeGainB += alpha * (targetGainB - smoothedFadeGainB);
                 smoothedMasterGain += alpha * (targetMasterGain - smoothedMasterGain);
 
+                float sumL = (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB + sL[sample]) * smoothedMasterGain;
+                float sumR = (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB + sR[sample]) * smoothedMasterGain;
+                const float gr = masterLimiter.processSample(sumL, sumR);
+                minMasterLimiterGain = std::min(minMasterLimiterGain, gr);
+
                 if (outL != nullptr) {
-                    const auto sumL = (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB + sL[sample]) * smoothedMasterGain;
-                    const auto mixedL = softClipMasterSample(sumL);
-                    outL[sample] = mixedL;
-                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedL));
+                    outL[sample] = sumL;
+                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(sumL));
                 }
                 if (outR != nullptr) {
-                    const auto sumR = (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB + sR[sample]) * smoothedMasterGain;
-                    const auto mixedR = softClipMasterSample(sumR);
-                    outR[sample] = mixedR;
-                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedR));
+                    outR[sample] = sumR;
+                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(sumR));
                 }
             }
 
-            crossfader.store(currentX, std::memory_order_relaxed);
-            autoFadeProgress.store(progress, std::memory_order_relaxed);
-            if (progress >= 1.0F) {
-                autoFadeActive.store(false, std::memory_order_release);
+            // Guard against race: never overwrite a manual crossfader override or a newer AutoFade command
+            if (manualCrossfaderSeq.load(std::memory_order_acquire) == manualSeqBefore &&
+                autoFadeActive.load(std::memory_order_acquire) &&
+                autoFadeStartSeq.load(std::memory_order_acquire) == appliedAutoFadeSeq) {
+                crossfader.store(currentX, std::memory_order_release);
+                autoFadeProgress.store(progress, std::memory_order_relaxed);
+                if (progress >= 1.0F) {
+                    autoFadeActive.store(false, std::memory_order_release);
+                }
             }
         } else {
-            const auto x = crossfader.load(std::memory_order_relaxed);
+            const auto x = crossfader.load(std::memory_order_acquire);
             float targetGainA = 0.0F;
             float targetGainB = 0.0F;
             evaluateFadeCurve(curve, x, targetGainA, targetGainB);
@@ -1052,17 +1365,18 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
                 smoothedFadeGainB += alpha * (targetGainB - smoothedFadeGainB);
                 smoothedMasterGain += alpha * (targetMasterGain - smoothedMasterGain);
 
+                float sumL = (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB + sL[sample]) * smoothedMasterGain;
+                float sumR = (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB + sR[sample]) * smoothedMasterGain;
+                const float gr = masterLimiter.processSample(sumL, sumR);
+                minMasterLimiterGain = std::min(minMasterLimiterGain, gr);
+
                 if (outL != nullptr) {
-                    const auto sumL = (aL[sample] * smoothedFadeGainA + bL[sample] * smoothedFadeGainB + sL[sample]) * smoothedMasterGain;
-                    const auto mixedL = softClipMasterSample(sumL);
-                    outL[sample] = mixedL;
-                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedL));
+                    outL[sample] = sumL;
+                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(sumL));
                 }
                 if (outR != nullptr) {
-                    const auto sumR = (aR[sample] * smoothedFadeGainA + bR[sample] * smoothedFadeGainB + sR[sample]) * smoothedMasterGain;
-                    const auto mixedR = softClipMasterSample(sumR);
-                    outR[sample] = mixedR;
-                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(mixedR));
+                    outR[sample] = sumR;
+                    masterBlockPeak = std::max(masterBlockPeak, std::fabs(sumR));
                 }
             }
         }
@@ -1074,7 +1388,14 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
     lastFadeGainB.store(smoothedFadeGainB, std::memory_order_relaxed);
     updateMeterLevel(deckA.level, deckABlockPeak);
     updateMeterLevel(deckB.level, deckBBlockPeak);
+    updateMeterLevel(deckA.preFaderPeak, deckAPrePeak);
+    updateMeterLevel(deckB.preFaderPeak, deckBPrePeak);
+    updateMeterLevel(sampleMixLevel, sampleBlockPeak);
     updateMeterLevel(masterLevel, masterBlockPeak);
+    masterLimiterGainReductionDb.store(
+        minMasterLimiterGain < 0.999F ? linearToDb(minMasterLimiterGain) : 0.0F,
+        std::memory_order_relaxed
+    );
 }
 
 AudioEngine& getAudioEngine() {

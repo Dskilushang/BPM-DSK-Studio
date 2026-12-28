@@ -247,7 +247,11 @@ internal class StudioTelemetryState {
 
     var deckALevel: Float by mutableFloatStateOf(0f)
     var deckBLevel: Float by mutableFloatStateOf(0f)
+    var deckAPreFaderPeak: Float by mutableFloatStateOf(0f)
+    var deckBPreFaderPeak: Float by mutableFloatStateOf(0f)
+    var sampleMixLevel: Float by mutableFloatStateOf(0f)
     var masterLevel: Float by mutableFloatStateOf(0f)
+    var masterLimiterGrDb: Float by mutableFloatStateOf(0f)
 
     var crossfaderLive: Float by mutableFloatStateOf(0.5f)
     var autoFadeProgress: Float by mutableFloatStateOf(0f)
@@ -268,13 +272,29 @@ internal class StudioTelemetryState {
         }
     }
 
-    fun updateLevels(levelA: Float, levelB: Float, master: Float) {
-        val safeA = levelA.coerceIn(0f, 1f)
-        val safeB = levelB.coerceIn(0f, 1f)
-        val safeM = master.coerceIn(0f, 1f)
+    fun updateLevels(
+        levelA: Float,
+        levelB: Float,
+        master: Float,
+        preFaderPeakA: Float = 0f,
+        preFaderPeakB: Float = 0f,
+        sampleLevel: Float = 0f,
+        limiterGrDb: Float = 0f
+    ) {
+        val safeA = TelemetryPolicy.clampUnit(levelA)
+        val safeB = TelemetryPolicy.clampUnit(levelB)
+        val safeM = TelemetryPolicy.clampUnit(master)
+        val safePreA = TelemetryPolicy.clampUnit(preFaderPeakA)
+        val safePreB = TelemetryPolicy.clampUnit(preFaderPeakB)
+        val safeSample = TelemetryPolicy.clampUnit(sampleLevel)
+        val safeGr = if (limiterGrDb.isFinite()) limiterGrDb.coerceIn(-48f, 0f) else 0f
         if (deckALevel != safeA) deckALevel = safeA
         if (deckBLevel != safeB) deckBLevel = safeB
         if (masterLevel != safeM) masterLevel = safeM
+        if (deckAPreFaderPeak != safePreA) deckAPreFaderPeak = safePreA
+        if (deckBPreFaderPeak != safePreB) deckBPreFaderPeak = safePreB
+        if (sampleMixLevel != safeSample) sampleMixLevel = safeSample
+        if (masterLimiterGrDb != safeGr) masterLimiterGrDb = safeGr
     }
 
     fun updateFadeTelemetry(
@@ -321,4 +341,157 @@ internal object TelemetryPolicy {
     ): Boolean =
         current.autoFadeActive != fading ||
             (wasFading && !fading && current.crossfader != liveCrossfader)
+}
+
+/**
+ * Pure-Kotlin effective native values computed from [MixerConsoleState] so engine
+ * initialization and restart strictly preserve channel mute and EQ bypass states.
+ */
+internal data class EffectiveNativeMixerValues(
+    val deckAVolume: Float,
+    val deckBVolume: Float,
+    val masterVolume: Float,
+    val deckAGainDb: Float,
+    val deckBGainDb: Float,
+    val deckALowDb: Float,
+    val deckAMidDb: Float,
+    val deckAHighDb: Float,
+    val deckBLowDb: Float,
+    val deckBMidDb: Float,
+    val deckBHighDb: Float
+)
+
+internal fun MixerConsoleState.toEffectiveNativeValues(): EffectiveNativeMixerValues =
+    EffectiveNativeMixerValues(
+        deckAVolume = if (deckAMuted) 0f else deckAVolume,
+        deckBVolume = if (deckBMuted) 0f else deckBVolume,
+        masterVolume = if (masterMuted) 0f else masterVolume,
+        deckAGainDb = deckAGainDb,
+        deckBGainDb = deckBGainDb,
+        deckALowDb = if (deckAEq.enabled) deckAEq.lowDb else 0f,
+        deckAMidDb = if (deckAEq.enabled) deckAEq.midDb else 0f,
+        deckAHighDb = if (deckAEq.enabled) deckAEq.highDb else 0f,
+        deckBLowDb = if (deckBEq.enabled) deckBEq.lowDb else 0f,
+        deckBMidDb = if (deckBEq.enabled) deckBEq.midDb else 0f,
+        deckBHighDb = if (deckBEq.enabled) deckBEq.highDb else 0f
+    )
+
+/**
+ * Structured cancellation reasons for AutoFade lifecycle diagnostics.
+ */
+internal enum class AutoFadeCancelReason(val code: String) {
+    USER_STOP("USER_STOP"),
+    MANUAL_CROSSFADER_OVERRIDE("MANUAL_CROSSFADER_OVERRIDE"),
+    SUPERSEDED_BY_NEW_COMMAND("SUPERSEDED_BY_NEW_COMMAND"),
+    ALREADY_AT_TARGET("ALREADY_AT_TARGET")
+}
+
+/**
+ * Pure-Kotlin lifecycle tracker generating deterministic diagnostic messages for
+ * AutoFade start, 25/50/75% progress milestones, natural completion, and explicit
+ * cancellations (manual override, stop button, superseded second command, already at target).
+ */
+internal class AutoFadeDiagnosticTracker {
+    private var active: Boolean = false
+    private var direction: AutoFadeDirection = AutoFadeDirection.A_TO_B
+    private var curve: FadeCurveMode = FadeCurveMode.CONSTANT_POWER
+    private var durationSeconds: Float = 8f
+    private var lastLoggedMilestone: Int = 0
+
+    data class StartOutcome(
+        val shouldStartEngine: Boolean,
+        val logEvents: List<String>
+    )
+
+    fun onStartCommand(
+        newDirection: AutoFadeDirection,
+        newCurve: FadeCurveMode,
+        newDurationSeconds: Float,
+        currentCrossfader: Float
+    ): StartOutcome {
+        val events = mutableListOf<String>()
+        val targetX = newDirection.targetCrossfader
+        val clampedX = TelemetryPolicy.clampUnit(currentCrossfader)
+        val (gA, gB) = DjConsoleMath.evaluateFadeCurve(newCurve, clampedX)
+
+        if (active) {
+            events += formatCancel(
+                reason = AutoFadeCancelReason.SUPERSEDED_BY_NEW_COMMAND,
+                x = clampedX,
+                gainA = gA,
+                gainB = gB
+            )
+            active = false
+        }
+
+        if (kotlin.math.abs(targetX - clampedX) < 0.005f) {
+            events += "AutoFade SKIP motif=${AutoFadeCancelReason.ALREADY_AT_TARGET.code} dir=${newDirection.shortLabel} x=${fmt2(clampedX)} gA=${pct(gA)} gB=${pct(gB)}"
+            lastLoggedMilestone = 0
+            return StartOutcome(shouldStartEngine = false, logEvents = events)
+        }
+
+        active = true
+        direction = newDirection
+        curve = newCurve
+        durationSeconds = newDurationSeconds
+        lastLoggedMilestone = 0
+        events += "AutoFade START dir=${newDirection.shortLabel} curve=${newCurve.shortLabel} dur=${fmt1(newDurationSeconds)}s x=${fmt2(clampedX)}->${fmt2(targetX)} gA=${pct(gA)} gB=${pct(gB)}"
+        return StartOutcome(shouldStartEngine = true, logEvents = events)
+    }
+
+    fun onCancel(reason: AutoFadeCancelReason, currentCrossfader: Float, gainA: Float, gainB: Float): String? {
+        if (!active && reason != AutoFadeCancelReason.USER_STOP) {
+            return null
+        }
+        active = false
+        lastLoggedMilestone = 0
+        return formatCancel(reason, currentCrossfader, gainA, gainB)
+    }
+
+    fun onTelemetryTick(
+        engineFading: Boolean,
+        crossfader: Float,
+        progress: Float,
+        gainA: Float,
+        gainB: Float
+    ): List<String> {
+        if (!active) return emptyList()
+        val events = mutableListOf<String>()
+        val safeX = TelemetryPolicy.clampUnit(crossfader)
+        val safeP = TelemetryPolicy.clampUnit(progress)
+        val safeA = TelemetryPolicy.clampUnit(gainA)
+        val safeB = TelemetryPolicy.clampUnit(gainB)
+
+        if (engineFading) {
+            val milestone = when {
+                safeP >= 0.75f -> 75
+                safeP >= 0.50f -> 50
+                safeP >= 0.25f -> 25
+                else -> 0
+            }
+            if (milestone > lastLoggedMilestone) {
+                lastLoggedMilestone = milestone
+                events += "AutoFade PROGRESS ${milestone}% dir=${direction.shortLabel} curve=${curve.shortLabel} x=${fmt2(safeX)} gA=${pct(safeA)} gB=${pct(safeB)}"
+            }
+        } else {
+            active = false
+            lastLoggedMilestone = 0
+            events += "AutoFade COMPLETE dir=${direction.shortLabel} curve=${curve.shortLabel} dur=${fmt1(durationSeconds)}s x=${fmt2(safeX)} gA=${pct(safeA)} gB=${pct(safeB)}"
+        }
+        return events
+    }
+
+    fun isTrackingActive(): Boolean = active
+
+    private fun formatCancel(
+        reason: AutoFadeCancelReason,
+        x: Float,
+        gainA: Float,
+        gainB: Float
+    ): String =
+        "AutoFade CANCEL motif=${reason.code} dir=${direction.shortLabel} curve=${curve.shortLabel} x=${fmt2(TelemetryPolicy.clampUnit(x))} gA=${pct(TelemetryPolicy.clampUnit(gainA))} gB=${pct(TelemetryPolicy.clampUnit(gainB))}"
+
+    private fun fmt2(v: Float): String = String.format(java.util.Locale.US, "%.2f", v)
+    private fun fmt1(v: Float): String = String.format(java.util.Locale.US, "%.1f", v)
+    private fun pct(v: Float): String = "${kotlin.math.round(v * 100f).toInt()}%"
 }
