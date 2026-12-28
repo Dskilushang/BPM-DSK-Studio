@@ -195,10 +195,21 @@ internal data class DeckUiState(
     val cueSeconds: Float = 0f,
     val trackNumber: Int? = null,
     val modes: DeckPlaybackModes = DeckPlaybackModes(),
-    val loadGenerationId: Long = 0L
+    val loadGenerationId: Long = 0L,
+    val pitchEnabled: Boolean = false,
+    val pitchPercent: Float = 0f,
+    val pitchBendDirection: Int = 0,
+    val masterTempo: Boolean = false,
+    val hotCuesSeconds: List<Float?> = listOf(null, null, null),
+    val loopInSeconds: Float? = null,
+    val loopOutSeconds: Float? = null,
+    val loopActive: Boolean = false
 ) {
     /** Backward-compatible title accessor for existing Deck UI consumers. */
     val fileName: String get() = metadata.title
+
+    fun effectiveBpm(): Double? =
+        DjConsoleMath.computeEffectiveBpm(metadata.bpm, pitchEnabled, pitchPercent)
 }
 
 /**
@@ -224,6 +235,11 @@ internal data class MixerConsoleState(
     val deckAMuted: Boolean = false,
     val deckBMuted: Boolean = false,
     val masterMuted: Boolean = false,
+    val deckAPfl: Boolean = false,
+    val deckBPfl: Boolean = false,
+    val samplePfl: Boolean = false,
+    val masterAgcEnabled: Boolean = false,
+    val autoFadeAutoStartDeck: Boolean = false,
     val crossfader: Float = 0.5f,
     val fadeCurve: AutoFadeCurve = AutoFadeCurve.CONSTANT_POWER,
     val fadeDirection: AutoFadeDirection = AutoFadeDirection.A_TO_B,
@@ -259,6 +275,7 @@ internal class StudioTelemetryState {
     var appliedFadeGainB: Float by mutableFloatStateOf(0.7071f)
 
     var samplePadsPlayingMask: Int by mutableIntStateOf(0)
+    var recordingDurationSeconds: Float by mutableFloatStateOf(0f)
 
     fun positionForDeck(deckIndex: Int): Float =
         if (deckIndex == 0) deckAPositionSeconds else deckBPositionSeconds

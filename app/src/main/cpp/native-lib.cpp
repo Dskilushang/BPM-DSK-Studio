@@ -200,6 +200,155 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetMasterLimiterGainRe
     return getAudioEngine().getMasterLimiterGainReductionDb();
 }
 
+// --- Real DJ Extensions: Pitch, Bend, Master Tempo, Detected BPM, Hot Cues, Loops, AGC, PFL, REC ---
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckPitchEnabled(
+    JNIEnv*, jobject, jint deckIndex, jboolean enabled) {
+    getAudioEngine().setDeckPitchEnabled(deckIndex, enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckPitchPercent(
+    JNIEnv*, jobject, jint deckIndex, jfloat percent) {
+    getAudioEngine().setDeckPitchPercent(deckIndex, percent);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckPitchBendPercent(
+    JNIEnv*, jobject, jint deckIndex, jfloat bendPercent) {
+    getAudioEngine().setDeckPitchBendPercent(deckIndex, bendPercent);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckMasterTempoEnabled(
+    JNIEnv*, jobject, jint deckIndex, jboolean enabled) {
+    getAudioEngine().setDeckMasterTempoEnabled(deckIndex, enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckDetectedBpm(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckDetectedBpm(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeTriggerDeckHotCue(
+    JNIEnv*, jobject, jint deckIndex, jint slot) {
+    return getAudioEngine().triggerDeckHotCue(deckIndex, slot);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeClearDeckHotCue(
+    JNIEnv*, jobject, jint deckIndex, jint slot) {
+    getAudioEngine().clearDeckHotCue(deckIndex, slot);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckHotCueSeconds(
+    JNIEnv*, jobject, jint deckIndex, jint slot) {
+    return getAudioEngine().getDeckHotCueSeconds(deckIndex, slot);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckLoopIn(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().setDeckLoopIn(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckLoopOut(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().setDeckLoopOut(deckIndex);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeToggleDeckLoop(
+    JNIEnv*, jobject, jint deckIndex, jdouble autoLoopSeconds) {
+    return getAudioEngine().toggleDeckLoop(deckIndex, autoLoopSeconds) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeClearDeckLoop(
+    JNIEnv*, jobject, jint deckIndex) {
+    getAudioEngine().clearDeckLoop(deckIndex);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsDeckLoopActive(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().isDeckLoopActive(deckIndex) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckLoopInSeconds(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckLoopInSeconds(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckLoopOutSeconds(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckLoopOutSeconds(deckIndex);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetMasterAgcEnabled(
+    JNIEnv*, jobject, jboolean enabled) {
+    getAudioEngine().setMasterAgcEnabled(enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsMasterAgcEnabled(
+    JNIEnv*, jobject) {
+    return getAudioEngine().isMasterAgcEnabled() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckPflEnabled(
+    JNIEnv*, jobject, jint deckIndex, jboolean enabled) {
+    getAudioEngine().setDeckPflEnabled(deckIndex, enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetSamplePflEnabled(
+    JNIEnv*, jobject, jboolean enabled) {
+    getAudioEngine().setSamplePflEnabled(enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeStartRecording(
+    JNIEnv* env, jobject, jstring filePath) {
+    if (filePath == nullptr) {
+        return env->NewStringUTF("Chemin d'enregistrement invalide.");
+    }
+    const char* rawPath = env->GetStringUTFChars(filePath, nullptr);
+    const std::string path(rawPath != nullptr ? rawPath : "");
+    if (rawPath != nullptr) {
+        env->ReleaseStringUTFChars(filePath, rawPath);
+    }
+    const auto err = getAudioEngine().startRecording(path);
+    return env->NewStringUTF(err.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeStopRecording(
+    JNIEnv*, jobject) {
+    getAudioEngine().stopRecording();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsRecording(
+    JNIEnv*, jobject) {
+    return getAudioEngine().isRecording() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetRecordingDurationSeconds(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getRecordingDurationSeconds();
+}
+
 extern "C" JNIEXPORT jdouble JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckPositionSeconds(
     JNIEnv*, jobject, jint deckIndex) {

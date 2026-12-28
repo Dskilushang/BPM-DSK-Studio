@@ -158,6 +158,10 @@ internal fun WorkspaceArea(
     onStopAllSamplePads: () -> Unit = {},
     onToggleDeckEqEnabled: (Int) -> Unit = {},
     onResetDeckEq: (Int) -> Unit = { onResetEq() },
+    onToggleDeckAPfl: () -> Unit = {},
+    onToggleDeckBPfl: () -> Unit = {},
+    onToggleSamplePfl: () -> Unit = {},
+    onToggleMasterAgc: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
@@ -218,6 +222,10 @@ internal fun WorkspaceArea(
                 onStopAllSamplePads = onStopAllSamplePads,
                 onToggleDeckEqEnabled = onToggleDeckEqEnabled,
                 onResetDeckEq = onResetDeckEq,
+                onToggleDeckAPfl = onToggleDeckAPfl,
+                onToggleDeckBPfl = onToggleDeckBPfl,
+                onToggleSamplePfl = onToggleSamplePfl,
+                onToggleMasterAgc = onToggleMasterAgc,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -266,6 +274,10 @@ internal fun WorkspaceArea(
                 onStopAllSamplePads = onStopAllSamplePads,
                 onToggleDeckEqEnabled = onToggleDeckEqEnabled,
                 onResetDeckEq = onResetDeckEq,
+                onToggleDeckAPfl = onToggleDeckAPfl,
+                onToggleDeckBPfl = onToggleDeckBPfl,
+                onToggleSamplePfl = onToggleSamplePfl,
+                onToggleMasterAgc = onToggleMasterAgc,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -366,6 +378,10 @@ private fun WorkspacePane(
     onStopAllSamplePads: () -> Unit,
     onToggleDeckEqEnabled: (Int) -> Unit,
     onResetDeckEq: (Int) -> Unit,
+    onToggleDeckAPfl: () -> Unit,
+    onToggleDeckBPfl: () -> Unit,
+    onToggleSamplePfl: () -> Unit,
+    onToggleMasterAgc: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
@@ -569,6 +585,10 @@ private fun WorkspacePane(
                         onDeckGainChange = onDeckGainChange,
                         onSamplePadVolumeChange = onSamplePadVolumeChange,
                         onStopAllSamplePads = onStopAllSamplePads,
+                        onToggleDeckAPfl = onToggleDeckAPfl,
+                        onToggleDeckBPfl = onToggleDeckBPfl,
+                        onToggleSamplePfl = onToggleSamplePfl,
+                        onToggleMasterAgc = onToggleMasterAgc,
                         modifier = Modifier.fillMaxSize()
                     )
                     WorkspaceModule.EQ_FX -> BpmStudioEqualizerRack(

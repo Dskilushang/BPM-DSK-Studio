@@ -70,6 +70,35 @@ object AudioBridge {
     external fun nativeGetMasterLevel(): Float
     external fun nativeGetMasterLimiterGainReductionDb(): Float
 
+    // Real DJ Extensions: Pitch, Bend, Master Tempo, Detected BPM, Hot Cues, Loops, AGC, PFL, REC
+    external fun nativeSetDeckPitchEnabled(deckIndex: Int, enabled: Boolean)
+    external fun nativeSetDeckPitchPercent(deckIndex: Int, percent: Float)
+    external fun nativeSetDeckPitchBendPercent(deckIndex: Int, bendPercent: Float)
+    external fun nativeSetDeckMasterTempoEnabled(deckIndex: Int, enabled: Boolean)
+    external fun nativeGetDeckDetectedBpm(deckIndex: Int): Double
+
+    external fun nativeTriggerDeckHotCue(deckIndex: Int, slot: Int): Double
+    external fun nativeClearDeckHotCue(deckIndex: Int, slot: Int)
+    external fun nativeGetDeckHotCueSeconds(deckIndex: Int, slot: Int): Double
+
+    external fun nativeSetDeckLoopIn(deckIndex: Int): Double
+    external fun nativeSetDeckLoopOut(deckIndex: Int): Double
+    external fun nativeToggleDeckLoop(deckIndex: Int, autoLoopSeconds: Double): Boolean
+    external fun nativeClearDeckLoop(deckIndex: Int)
+    external fun nativeIsDeckLoopActive(deckIndex: Int): Boolean
+    external fun nativeGetDeckLoopInSeconds(deckIndex: Int): Double
+    external fun nativeGetDeckLoopOutSeconds(deckIndex: Int): Double
+
+    external fun nativeSetMasterAgcEnabled(enabled: Boolean)
+    external fun nativeIsMasterAgcEnabled(): Boolean
+    external fun nativeSetDeckPflEnabled(deckIndex: Int, enabled: Boolean)
+    external fun nativeSetSamplePflEnabled(enabled: Boolean)
+
+    external fun nativeStartRecording(filePath: String): String
+    external fun nativeStopRecording()
+    external fun nativeIsRecording(): Boolean
+    external fun nativeGetRecordingDurationSeconds(): Double
+
     external fun nativeLoadSamplePadBytes(padIndex: Int, encodedBytes: ByteArray): String
     external fun nativeUnloadSamplePad(padIndex: Int)
     external fun nativeTriggerSamplePad(padIndex: Int): String

@@ -73,6 +73,10 @@ internal fun BpmStudioMixerRack(
     onDeckGainChange: (Int, Float) -> Unit,
     onSamplePadVolumeChange: (Int, Float) -> Unit,
     onStopAllSamplePads: () -> Unit,
+    onToggleDeckAPfl: () -> Unit = {},
+    onToggleDeckBPfl: () -> Unit = {},
+    onToggleSamplePfl: () -> Unit = {},
+    onToggleMasterAgc: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeSamplePad = remember(samplePads) {
@@ -97,7 +101,11 @@ internal fun BpmStudioMixerRack(
             gainDb = state.deckAEq.gainDb,
             onGainChange = { onDeckGainChange(0, it) },
             onVolumeChange = onDeckAVolumeChange,
-            auxDisabledLabel = "MON",
+            auxActionLabel = "MON",
+            auxActionActive = state.deckAPfl,
+            auxActionAccent = BpmHardwareColors.LcdCurveCyan,
+            onAuxAction = onToggleDeckAPfl,
+            auxActionTag = "mixer_mon_a",
             primaryActionLabel = "MUTE",
             primaryActionActive = state.deckAMuted,
             primaryActionAccent = BpmHardwareColors.LedRed,
@@ -119,7 +127,11 @@ internal fun BpmStudioMixerRack(
             gainDb = state.deckBEq.gainDb,
             onGainChange = { onDeckGainChange(1, it) },
             onVolumeChange = onDeckBVolumeChange,
-            auxDisabledLabel = "MON",
+            auxActionLabel = "MON",
+            auxActionActive = state.deckBPfl,
+            auxActionAccent = BpmHardwareColors.LcdCurveCyan,
+            onAuxAction = onToggleDeckBPfl,
+            auxActionTag = "mixer_mon_b",
             primaryActionLabel = "MUTE",
             primaryActionActive = state.deckBMuted,
             primaryActionAccent = BpmHardwareColors.LedRed,
@@ -148,7 +160,11 @@ internal fun BpmStudioMixerRack(
                 val padIdx = activeSamplePad?.padIndex ?: 0
                 onSamplePadVolumeChange(padIdx, vol)
             },
-            auxDisabledLabel = "MON",
+            auxActionLabel = "MON",
+            auxActionActive = state.samplePfl,
+            auxActionAccent = BpmHardwareColors.LcdCurveCyan,
+            onAuxAction = onToggleSamplePfl,
+            auxActionTag = "mixer_mon_sampler",
             primaryActionLabel = "STOP",
             primaryActionActive = telemetry.samplePadsPlayingMask != 0,
             primaryActionAccent = BpmHardwareColors.LedAmber,
@@ -170,7 +186,11 @@ internal fun BpmStudioMixerRack(
             gainDb = null,
             onGainChange = null,
             onVolumeChange = onMasterVolumeChange,
-            auxDisabledLabel = "AGC",
+            auxActionLabel = "AGC",
+            auxActionActive = state.masterAgcEnabled,
+            auxActionAccent = BpmHardwareColors.LedGreen,
+            onAuxAction = onToggleMasterAgc,
+            auxActionTag = "mixer_agc_master",
             primaryActionLabel = "MUTE",
             primaryActionActive = state.masterMuted,
             primaryActionAccent = BpmHardwareColors.LedRed,
@@ -195,7 +215,11 @@ private fun BpmMixerChannelStrip(
     gainDb: Float?,
     onGainChange: ((Float) -> Unit)?,
     onVolumeChange: (Float) -> Unit,
-    auxDisabledLabel: String,
+    auxActionLabel: String,
+    auxActionActive: Boolean,
+    auxActionAccent: Color,
+    onAuxAction: () -> Unit,
+    auxActionTag: String,
     primaryActionLabel: String,
     primaryActionActive: Boolean,
     primaryActionAccent: Color,
@@ -303,23 +327,23 @@ private fun BpmMixerChannelStrip(
             )
         }
 
-        // Bottom hardware switches: MON / AGC (disabled) + MUTE / STOP (real)
+        // Bottom hardware switches: MON (PFL Split-Cue) / AGC (Master RMS) + MUTE / STOP
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            if (!compact) {
-                TempoActionButton(
-                    label = auxDisabledLabel,
-                    accent = BpmHardwareColors.SilkscreenDisabled,
-                    style = TempoButtonStyle.PILL,
-                    enabled = false,
-                    height = 19.dp,
-                    horizontalPadding = 2.dp,
-                    onClick = {},
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            TempoActionButton(
+                label = auxActionLabel,
+                accent = auxActionAccent,
+                style = TempoButtonStyle.PILL,
+                active = auxActionActive,
+                height = if (compact) 17.dp else 19.dp,
+                horizontalPadding = 2.dp,
+                onClick = onAuxAction,
+                modifier = Modifier
+                    .testTag(auxActionTag)
+                    .weight(1f)
+            )
             TempoActionButton(
                 label = primaryActionLabel,
                 accent = primaryActionAccent,

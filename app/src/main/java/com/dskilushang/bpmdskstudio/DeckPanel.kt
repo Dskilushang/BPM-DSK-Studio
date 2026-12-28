@@ -1,11 +1,17 @@
 package com.dskilushang.bpmdskstudio
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -86,6 +92,15 @@ internal fun DeckPanel(
     onToggleAutoNext: () -> Unit,
     onToggleRepeat: () -> Unit,
     onToggleShuffle: () -> Unit,
+    onTogglePitch: () -> Unit = {},
+    onPitchPercentChange: (Float) -> Unit = {},
+    onPitchBendChange: (Int) -> Unit = {},
+    onToggleMasterTempo: () -> Unit = {},
+    onSyncBpm: () -> Unit = {},
+    onTriggerHotCue: (Int) -> Unit = {},
+    onClearHotCue: (Int) -> Unit = {},
+    onToggleLoop: () -> Unit = {},
+    onClearLoop: () -> Unit = {},
     levelProvider: () -> Float = { 0f },
     modifier: Modifier = Modifier
 ) {
@@ -97,19 +112,22 @@ internal fun DeckPanel(
 
     val statusLabel = when {
         state.loading -> "LOAD…"
+        state.playing && state.loopActive -> "LOOP"
         state.playing -> "PLAY"
         state.loaded -> "READY"
         else -> "EMPTY"
     }
     val statusAccent = when {
         state.loading -> BpmHardwareColors.LedAmber
+        state.playing && state.loopActive -> BpmHardwareColors.LcdCurveCyan
         state.playing -> BpmHardwareColors.LedGreen
         state.loaded -> accent
         else -> BpmHardwareColors.SilkscreenSubtle
     }
 
     val artistText = state.metadata.displayArtist()
-    val bpmValueText = state.metadata.bpm?.takeIf { it.isFinite() && it > 0.0 }?.roundToInt()?.toString() ?: "--"
+    val effectiveBpm = state.effectiveBpm()
+    val bpmValueText = effectiveBpm?.takeIf { it.isFinite() && it > 0.0 }?.roundToInt()?.toString() ?: "--"
     val formatText = state.metadata.displayFormat()
     val trackIndexText = DeckAutoAdvancePolicy.formatTrackIndex(state.trackNumber)
     val pitchColumnWidth = when {
@@ -450,11 +468,12 @@ internal fun DeckPanel(
                                 )
                                 DeckMetallicSphereButton(
                                     label = "L",
-                                    accent = BpmHardwareColors.SilkscreenDisabled,
-                                    active = false,
-                                    enabled = false,
+                                    accent = if (state.loopActive) BpmHardwareColors.LedGreen else BpmHardwareColors.LcdCurveCyan,
+                                    active = state.loopActive,
+                                    enabled = state.loaded && !state.loading,
                                     compact = compact,
-                                    onClick = {},
+                                    onClick = onToggleLoop,
+                                    onLongClick = onClearLoop,
                                     modifier = Modifier
                                         .testTag("${deckTag}_loop")
                                         .weight(1f)
@@ -587,13 +606,22 @@ internal fun DeckPanel(
                     }
                 }
 
-                // RIGHT PITCH COLUMN (Authentic BPM Studio Pro — strictly disabled until JUCE Pitch DSP exists)
-                BpmPitchDisabledColumn(
+                // RIGHT PITCH, HOT CUES (A/B/C), SYNC & MASTER TEMPO COLUMN (100% Real JUCE DSP)
+                BpmPitchActiveColumn(
                     deckIndex = deckIndex,
                     deckTag = deckTag,
+                    state = state,
+                    accent = accent,
                     width = pitchColumnWidth,
                     expanded = !compact && metrics.estimatedDeckWidthDp >= 330f,
-                    dense = denseVertical
+                    dense = denseVertical,
+                    onTogglePitch = onTogglePitch,
+                    onPitchPercentChange = onPitchPercentChange,
+                    onPitchBendChange = onPitchBendChange,
+                    onToggleMasterTempo = onToggleMasterTempo,
+                    onSyncBpm = onSyncBpm,
+                    onTriggerHotCue = onTriggerHotCue,
+                    onClearHotCue = onClearHotCue
                 )
             }
         }
@@ -632,17 +660,31 @@ private fun DeckLcdLevelStrip(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BpmPitchDisabledColumn(
+private fun BpmPitchActiveColumn(
     deckIndex: Int,
     deckTag: String,
+    state: DeckUiState,
+    accent: Color,
     width: Dp,
     expanded: Boolean,
-    dense: Boolean
+    dense: Boolean,
+    onTogglePitch: () -> Unit,
+    onPitchPercentChange: (Float) -> Unit,
+    onPitchBendChange: (Int) -> Unit,
+    onToggleMasterTempo: () -> Unit,
+    onSyncBpm: () -> Unit,
+    onTriggerHotCue: (Int) -> Unit,
+    onClearHotCue: (Int) -> Unit
 ) {
     val metrics = LocalConsoleMetrics.current
     val dirArrow = if (deckIndex == 0) TempoDecksIcons.ArrowRight else TempoDecksIcons.ArrowLeft
     val keyH = if (dense) 16.dp else 19.dp
+    val faderNorm = DjConsoleMath.pitchPercentToFader(state.pitchPercent)
+    val pitchText = DjConsoleMath.formatPitchPercent(state.pitchPercent, state.pitchEnabled)
+    val hcLabels = listOf("A", "B", "C")
+    val deckReady = state.loaded && !state.loading
 
     Column(
         modifier = Modifier
@@ -670,26 +712,59 @@ private fun BpmPitchDisabledColumn(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    DeckSectionMicroLabel("PITCH", disabled = true)
+                    DeckSectionMicroLabel("PITCH", disabled = false)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        DisabledMicroKey("ON", keyH, Modifier.testTag("${deckTag}_pitch_on").weight(1f))
-                        DisabledMicroIconKey(dirArrow, keyH, Modifier.weight(1f))
+                        HardwareMicroKey(
+                            label = "ON",
+                            height = keyH,
+                            active = state.pitchEnabled,
+                            accent = BpmHardwareColors.LedGreen,
+                            enabled = true,
+                            onClick = onTogglePitch,
+                            modifier = Modifier.testTag("${deckTag}_pitch_on").weight(1f)
+                        )
+                        HardwareMicroIconKey(
+                            icon = dirArrow,
+                            contentDescription = "Sync BPM",
+                            height = keyH,
+                            active = false,
+                            accent = accent,
+                            enabled = deckReady,
+                            onClick = onSyncBpm,
+                            modifier = Modifier.testTag("${deckTag}_pitch_sync").weight(1f)
+                        )
                     }
-                    DeckSectionMicroLabel("P.BEND", disabled = true)
+                    DeckSectionMicroLabel("P.BEND", disabled = false)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        DisabledMicroKey("-", keyH, Modifier.weight(1f))
-                        DisabledMicroKey("+", keyH, Modifier.weight(1f))
+                        HardwareMomentaryBendKey(
+                            label = "-",
+                            height = keyH,
+                            active = state.pitchBendDirection < 0,
+                            accent = BpmHardwareColors.LcdAmber,
+                            enabled = deckReady,
+                            onPressedChange = { pressed -> onPitchBendChange(if (pressed) -1 else 0) },
+                            modifier = Modifier.testTag("${deckTag}_pitch_bend_down").weight(1f)
+                        )
+                        HardwareMomentaryBendKey(
+                            label = "+",
+                            height = keyH,
+                            active = state.pitchBendDirection > 0,
+                            accent = BpmHardwareColors.LcdAmber,
+                            enabled = deckReady,
+                            onPressedChange = { pressed -> onPitchBendChange(if (pressed) +1 else 0) },
+                            modifier = Modifier.testTag("${deckTag}_pitch_bend_up").weight(1f)
+                        )
                     }
                     Spacer(Modifier.weight(1f))
                     Text(
-                        text = "0%",
-                        color = BpmHardwareColors.SilkscreenDisabled,
+                        text = pitchText,
+                        color = if (state.pitchEnabled) accent else BpmHardwareColors.SilkscreenSubtle,
                         fontFamily = FontFamily.Monospace,
                         fontSize = metrics.microFontSp.sp,
                         fontWeight = FontWeight.Bold,
@@ -708,16 +783,26 @@ private fun BpmPitchDisabledColumn(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        DisabledMicroKey("A", keyH, Modifier.testTag("${deckTag}_pitch_a").weight(1f))
-                        DisabledMicroKey("B", keyH, Modifier.testTag("${deckTag}_pitch_b").weight(1f))
-                        DisabledMicroKey("C", keyH, Modifier.testTag("${deckTag}_pitch_c").weight(1f))
+                        for (slot in 0..2) {
+                            val isSet = state.hotCuesSeconds.getOrNull(slot) != null
+                            HardwareMicroKey(
+                                label = hcLabels[slot],
+                                height = keyH,
+                                active = isSet,
+                                accent = accent,
+                                enabled = deckReady,
+                                onClick = { onTriggerHotCue(slot) },
+                                onLongClick = { onClearHotCue(slot) },
+                                modifier = Modifier.testTag("${deckTag}_pitch_${hcLabels[slot].lowercase()}").weight(1f)
+                            )
+                        }
                     }
                     TempoVerticalFader(
-                        value = 0.5f,
-                        accent = BpmHardwareColors.SilkscreenDisabled,
-                        onValueChange = {},
+                        value = faderNorm,
+                        accent = if (state.pitchEnabled) accent else BpmHardwareColors.SilkscreenSubtle,
+                        onValueChange = { norm -> onPitchPercentChange(DjConsoleMath.faderToPitchPercent(norm)) },
                         resetValue = 0.5f,
-                        enabled = false,
+                        enabled = true,
                         centerDetent = true,
                         modifier = Modifier
                             .testTag("${deckTag}_pitch_fader")
@@ -726,9 +811,13 @@ private fun BpmPitchDisabledColumn(
                     )
                 }
             }
-            DisabledMicroKey(
+            HardwareMicroKey(
                 label = "TEMPO",
                 height = if (dense) 17.dp else 20.dp,
+                active = state.masterTempo,
+                accent = BpmHardwareColors.LcdCurveCyan,
+                enabled = true,
+                onClick = onToggleMasterTempo,
                 modifier = Modifier
                     .testTag("${deckTag}_tempo")
                     .fillMaxWidth()
@@ -738,23 +827,66 @@ private fun BpmPitchDisabledColumn(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(1.5.dp)
             ) {
-                DisabledMicroKey("A", keyH, Modifier.testTag("${deckTag}_pitch_a").weight(1f))
-                DisabledMicroKey("B", keyH, Modifier.testTag("${deckTag}_pitch_b").weight(1f))
-                DisabledMicroKey("C", keyH, Modifier.testTag("${deckTag}_pitch_c").weight(1f))
+                for (slot in 0..2) {
+                    val isSet = state.hotCuesSeconds.getOrNull(slot) != null
+                    HardwareMicroKey(
+                        label = hcLabels[slot],
+                        height = keyH,
+                        active = isSet,
+                        accent = accent,
+                        enabled = deckReady,
+                        onClick = { onTriggerHotCue(slot) },
+                        onLongClick = { onClearHotCue(slot) },
+                        modifier = Modifier.testTag("${deckTag}_pitch_${hcLabels[slot].lowercase()}").weight(1f)
+                    )
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(1.5.dp)
             ) {
-                DisabledMicroKey("ON", keyH, Modifier.testTag("${deckTag}_pitch_on").weight(1.2f))
-                DisabledMicroIconKey(dirArrow, keyH, Modifier.weight(0.8f))
+                HardwareMicroKey(
+                    label = "ON",
+                    height = keyH,
+                    active = state.pitchEnabled,
+                    accent = BpmHardwareColors.LedGreen,
+                    enabled = true,
+                    onClick = onTogglePitch,
+                    modifier = Modifier.testTag("${deckTag}_pitch_on").weight(1.2f)
+                )
+                HardwareMicroIconKey(
+                    icon = dirArrow,
+                    contentDescription = "Sync BPM",
+                    height = keyH,
+                    active = false,
+                    accent = accent,
+                    enabled = deckReady,
+                    onClick = onSyncBpm,
+                    modifier = Modifier.testTag("${deckTag}_pitch_sync").weight(0.8f)
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(1.5.dp)
             ) {
-                DisabledMicroKey("-", keyH, Modifier.weight(1f))
-                DisabledMicroKey("+", keyH, Modifier.weight(1f))
+                HardwareMomentaryBendKey(
+                    label = "-",
+                    height = keyH,
+                    active = state.pitchBendDirection < 0,
+                    accent = BpmHardwareColors.LcdAmber,
+                    enabled = deckReady,
+                    onPressedChange = { pressed -> onPitchBendChange(if (pressed) -1 else 0) },
+                    modifier = Modifier.testTag("${deckTag}_pitch_bend_down").weight(1f)
+                )
+                HardwareMomentaryBendKey(
+                    label = "+",
+                    height = keyH,
+                    active = state.pitchBendDirection > 0,
+                    accent = BpmHardwareColors.LcdAmber,
+                    enabled = deckReady,
+                    onPressedChange = { pressed -> onPitchBendChange(if (pressed) +1 else 0) },
+                    modifier = Modifier.testTag("${deckTag}_pitch_bend_up").weight(1f)
+                )
             }
             Box(
                 modifier = Modifier
@@ -763,11 +895,11 @@ private fun BpmPitchDisabledColumn(
                 contentAlignment = Alignment.Center
             ) {
                 TempoVerticalFader(
-                    value = 0.5f,
-                    accent = BpmHardwareColors.SilkscreenDisabled,
-                    onValueChange = {},
+                    value = faderNorm,
+                    accent = if (state.pitchEnabled) accent else BpmHardwareColors.SilkscreenSubtle,
+                    onValueChange = { norm -> onPitchPercentChange(DjConsoleMath.faderToPitchPercent(norm)) },
                     resetValue = 0.5f,
-                    enabled = false,
+                    enabled = true,
                     centerDetent = true,
                     modifier = Modifier
                         .testTag("${deckTag}_pitch_fader")
@@ -775,9 +907,13 @@ private fun BpmPitchDisabledColumn(
                         .width(24.dp)
                 )
             }
-            DisabledMicroKey(
+            HardwareMicroKey(
                 label = if (width < 52.dp) "TMP" else "TEMPO",
                 height = keyH,
+                active = state.masterTempo,
+                accent = BpmHardwareColors.LcdCurveCyan,
+                enabled = true,
+                onClick = onToggleMasterTempo,
                 modifier = Modifier
                     .testTag("${deckTag}_tempo")
                     .fillMaxWidth()
@@ -786,10 +922,16 @@ private fun BpmPitchDisabledColumn(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DisabledMicroKey(
+private fun HardwareMicroKey(
     label: String,
     height: Dp,
+    active: Boolean,
+    accent: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
@@ -797,17 +939,39 @@ private fun DisabledMicroKey(
         modifier = modifier
             .height(height)
             .bpmBeveledKeycap(
-                topColor = BpmHardwareColors.KeyDisabledTop,
-                midColor = BpmHardwareColors.KeyDisabledTop,
-                bottomColor = BpmHardwareColors.KeyDisabledBottom,
+                topColor = when {
+                    !enabled -> BpmHardwareColors.KeyDisabledTop
+                    active -> accent.copy(alpha = 0.34f)
+                    else -> BpmHardwareColors.KeySilverTop
+                },
+                midColor = when {
+                    !enabled -> BpmHardwareColors.KeyDisabledTop
+                    active -> accent.copy(alpha = 0.24f)
+                    else -> BpmHardwareColors.KeySilverMid
+                },
+                bottomColor = when {
+                    !enabled -> BpmHardwareColors.KeyDisabledBottom
+                    active -> accent.copy(alpha = 0.16f)
+                    else -> BpmHardwareColors.KeySilverBottom
+                },
                 cornerRadius = 3.dp,
-                enabled = false
+                activeAccent = if (active && enabled) accent else null,
+                enabled = enabled
+            )
+            .combinedClickable(
+                enabled = enabled,
+                onClick = onClick,
+                onLongClick = onLongClick
             ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = BpmHardwareColors.SilkscreenDisabled,
+            color = when {
+                !enabled -> BpmHardwareColors.SilkscreenDisabled
+                active -> accent
+                else -> BpmHardwareColors.SilkscreenText
+            },
             fontSize = metrics.microFontSp.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1
@@ -816,28 +980,101 @@ private fun DisabledMicroKey(
 }
 
 @Composable
-private fun DisabledMicroIconKey(
+private fun HardwareMicroIconKey(
     icon: ImageVector,
+    contentDescription: String,
     height: Dp,
+    active: Boolean,
+    accent: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
             .height(height)
             .bpmBeveledKeycap(
-                topColor = BpmHardwareColors.KeyDisabledTop,
-                midColor = BpmHardwareColors.KeyDisabledTop,
-                bottomColor = BpmHardwareColors.KeyDisabledBottom,
+                topColor = if (enabled) BpmHardwareColors.KeySilverTop else BpmHardwareColors.KeyDisabledTop,
+                midColor = if (enabled) BpmHardwareColors.KeySilverMid else BpmHardwareColors.KeyDisabledTop,
+                bottomColor = if (enabled) BpmHardwareColors.KeySilverBottom else BpmHardwareColors.KeyDisabledBottom,
                 cornerRadius = 3.dp,
-                enabled = false
-            ),
+                activeAccent = if (active && enabled) accent else null,
+                enabled = enabled
+            )
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
-            tint = BpmHardwareColors.SilkscreenDisabled,
+            contentDescription = contentDescription,
+            tint = when {
+                !enabled -> BpmHardwareColors.SilkscreenDisabled
+                active -> accent
+                else -> BpmHardwareColors.SilkscreenText
+            },
             modifier = Modifier.size(10.dp)
+        )
+    }
+}
+
+@Composable
+private fun HardwareMomentaryBendKey(
+    label: String,
+    height: Dp,
+    active: Boolean,
+    accent: Color,
+    enabled: Boolean,
+    onPressedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val metrics = LocalConsoleMetrics.current
+    Box(
+        modifier = modifier
+            .height(height)
+            .bpmBeveledKeycap(
+                topColor = when {
+                    !enabled -> BpmHardwareColors.KeyDisabledTop
+                    active -> accent.copy(alpha = 0.36f)
+                    else -> BpmHardwareColors.KeySilverTop
+                },
+                midColor = when {
+                    !enabled -> BpmHardwareColors.KeyDisabledTop
+                    active -> accent.copy(alpha = 0.24f)
+                    else -> BpmHardwareColors.KeySilverMid
+                },
+                bottomColor = when {
+                    !enabled -> BpmHardwareColors.KeyDisabledBottom
+                    active -> accent.copy(alpha = 0.16f)
+                    else -> BpmHardwareColors.KeySilverBottom
+                },
+                cornerRadius = 3.dp,
+                activeAccent = if (active && enabled) accent else null,
+                enabled = enabled
+            )
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    onPressedChange(true)
+                    try {
+                        waitForUpOrCancellation()
+                    } finally {
+                        onPressedChange(false)
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = when {
+                !enabled -> BpmHardwareColors.SilkscreenDisabled
+                active -> accent
+                else -> BpmHardwareColors.SilkscreenText
+            },
+            fontSize = metrics.microFontSp.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
         )
     }
 }
@@ -900,6 +1137,7 @@ private fun DeckTransportIconPad(
 /**
  * Authentic round 3D brushed-silver sphere button for BPM Studio Pro TIME & LOOP switches.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeckMetallicSphereButton(
     label: String,
@@ -908,11 +1146,16 @@ private fun DeckMetallicSphereButton(
     enabled: Boolean,
     compact: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
     Box(
-        modifier = modifier.clickable(enabled = enabled, onClick = onClick),
+        modifier = modifier.combinedClickable(
+            enabled = enabled,
+            onClick = onClick,
+            onLongClick = onLongClick
+        ),
         contentAlignment = Alignment.Center
     ) {
         Box(

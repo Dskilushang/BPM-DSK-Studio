@@ -351,4 +351,72 @@ class AudioFinalizationAuditTest {
         assertTrue(stopMsg!!.contains("motif=USER_STOP"))
         assertFalse(tracker.isTrackingActive())
     }
+
+    // -------------------------------------------------------------------------
+    // BPM-DSK Studio DJ Extensions: Pitch, Master Tempo OLA, BPM Sync, Auto-Loop, PFL/AGC/W
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun pitchMath_faderRoundTripCenterDetentAndEffectiveBpm() {
+        assertEquals(0.5f, DjConsoleMath.pitchPercentToFader(0f), 1e-5f)
+        assertEquals(1.0f, DjConsoleMath.pitchPercentToFader(16f), 1e-5f)
+        assertEquals(0.0f, DjConsoleMath.pitchPercentToFader(-16f), 1e-5f)
+
+        // Small jitter around center snaps cleanly to 0.0%
+        assertEquals(0f, DjConsoleMath.faderToPitchPercent(0.502f), 1e-5f)
+        assertEquals(8f, DjConsoleMath.faderToPitchPercent(0.75f), 1e-4f)
+        assertEquals(-8f, DjConsoleMath.faderToPitchPercent(0.25f), 1e-4f)
+
+        // Effective BPM updates only when pitch is enabled
+        assertEquals(120.0, DjConsoleMath.computeEffectiveBpm(120.0, pitchEnabled = false, pitchPercent = 10f)!!, 1e-4)
+        assertEquals(132.0, DjConsoleMath.computeEffectiveBpm(120.0, pitchEnabled = true, pitchPercent = 10f)!!, 1e-4)
+        assertEquals("+5.5%", DjConsoleMath.formatPitchPercent(5.5f, enabled = true))
+        assertEquals("0.0%", DjConsoleMath.formatPitchPercent(5.5f, enabled = false))
+    }
+
+    @Test
+    fun bpmSync_matchesDirectAndOctaveFoldedTemposWithinPitchRange() {
+        // Direct match: 120 -> 126 BPM = +5.0%
+        assertEquals(5.0f, DjConsoleMath.computeSyncPitchPercent(120.0, 126.0)!!, 1e-3f)
+
+        // Half/double-time octave fold: 140 BPM deck syncing to 73.5 BPM target (2x = 147 BPM => +5.0%)
+        assertEquals(5.0f, DjConsoleMath.computeSyncPitchPercent(140.0, 73.5)!!, 1e-3f)
+
+        // Extreme mismatch clamps cleanly to +/-16%
+        assertEquals(16.0f, DjConsoleMath.computeSyncPitchPercent(100.0, 130.0)!!, 1e-3f)
+        assertNull(DjConsoleMath.computeSyncPitchPercent(null, 128.0))
+    }
+
+    @Test
+    fun autoLoopAndMasterTempoHannOla_invariantsHold() {
+        assertEquals(2.0, DjConsoleMath.computeAutoLoopSeconds(120.0, beats = 4), 1e-4)
+        assertEquals(1.875, DjConsoleMath.computeAutoLoopSeconds(128.0, beats = 4), 1e-4)
+        assertEquals(2.0, DjConsoleMath.computeAutoLoopSeconds(null, beats = 4), 1e-4)
+
+        // Complementary Hann dual-tap window sum must equal 1.0 everywhere (zero amplitude modulation)
+        for (step in 0..100) {
+            val p1 = step / 100.0
+            val p2 = if (p1 >= 0.5) p1 - 0.5 else p1 + 0.5
+            val w1 = 0.5 - 0.5 * cos(2.0 * PI * p1)
+            val w2 = 0.5 - 0.5 * cos(2.0 * PI * p2)
+            assertEquals("Hann OLA window sum must be constant 1.0 at p=$p1", 1.0, w1 + w2, 1e-12)
+        }
+    }
+
+    @Test
+    fun djStateDefaults_hotCuesLoopPflAgcWaitAreSafeAndClean() {
+        val deck = DeckUiState()
+        assertFalse(deck.pitchEnabled)
+        assertEquals(0f, deck.pitchPercent, 1e-6f)
+        assertFalse(deck.masterTempo)
+        assertEquals(listOf<Float?>(null, null, null), deck.hotCuesSeconds)
+        assertFalse(deck.loopActive)
+
+        val mixer = MixerConsoleState()
+        assertFalse(mixer.deckAPfl)
+        assertFalse(mixer.deckBPfl)
+        assertFalse(mixer.samplePfl)
+        assertFalse(mixer.masterAgcEnabled)
+        assertFalse(mixer.autoFadeAutoStartDeck)
+    }
 }

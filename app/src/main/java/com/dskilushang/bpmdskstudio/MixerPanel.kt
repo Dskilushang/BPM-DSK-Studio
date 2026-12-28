@@ -103,6 +103,11 @@ internal fun MixerPanel(
     onToggleDeckAMute: () -> Unit = {},
     onToggleDeckBMute: () -> Unit = {},
     onToggleMasterMute: () -> Unit = {},
+    onToggleDeckAPfl: () -> Unit = {},
+    onToggleDeckBPfl: () -> Unit = {},
+    onToggleSamplePfl: () -> Unit = {},
+    onToggleMasterAgc: () -> Unit = {},
+    onToggleAutoFadeWait: () -> Unit = {},
     onToggleDeckEqEnabled: (Int) -> Unit = {},
     onResetDeckEq: (Int) -> Unit = { onResetEq() },
     modifier: Modifier = Modifier
@@ -213,6 +218,7 @@ internal fun MixerPanel(
                             onFadeDurationChange = onFadeDurationChange,
                             onStartAutoFadeDirection = onStartAutoFadeDirection,
                             onCancelAutoFade = onCancelAutoFade,
+                            onToggleAutoFadeWait = onToggleAutoFadeWait,
                             modifier = Modifier
                                 .weight(if (denseSimultaneous) 0.50f else 0.46f)
                                 .fillMaxWidth()
@@ -234,6 +240,10 @@ internal fun MixerPanel(
                             onDeckGainChange = onDeckGainChange,
                             onSamplePadVolumeChange = onSamplePadVolumeChange,
                             onStopAllSamplePads = onStopAllSamplePads,
+                            onToggleDeckAPfl = onToggleDeckAPfl,
+                            onToggleDeckBPfl = onToggleDeckBPfl,
+                            onToggleSamplePfl = onToggleSamplePfl,
+                            onToggleMasterAgc = onToggleMasterAgc,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -353,6 +363,7 @@ internal fun MixerPanel(
                             onFadeDurationChange = onFadeDurationChange,
                             onStartAutoFadeDirection = onStartAutoFadeDirection,
                             onCancelAutoFade = onCancelAutoFade,
+                            onToggleAutoFadeWait = onToggleAutoFadeWait,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -374,6 +385,10 @@ internal fun MixerPanel(
                             onDeckGainChange = onDeckGainChange,
                             onSamplePadVolumeChange = onSamplePadVolumeChange,
                             onStopAllSamplePads = onStopAllSamplePads,
+                            onToggleDeckAPfl = onToggleDeckAPfl,
+                            onToggleDeckBPfl = onToggleDeckBPfl,
+                            onToggleSamplePfl = onToggleSamplePfl,
+                            onToggleMasterAgc = onToggleMasterAgc,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -465,6 +480,7 @@ private fun BpmCrossfadePanel(
     onFadeDurationChange: (Float) -> Unit,
     onStartAutoFadeDirection: (AutoFadeDirection) -> Unit,
     onCancelAutoFade: () -> Unit,
+    onToggleAutoFadeWait: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
@@ -672,28 +688,18 @@ private fun BpmCrossfadePanel(
                             .weight(0.85f)
                     )
                 } else {
-                    Box(
+                    TempoActionButton(
+                        label = "W",
+                        accent = BpmHardwareColors.LcdAmber,
+                        style = TempoButtonStyle.PILL,
+                        active = state.autoFadeAutoStartDeck,
+                        height = btnH,
+                        horizontalPadding = 4.dp,
+                        onClick = onToggleAutoFadeWait,
                         modifier = Modifier
-                            .testTag("autofade_wait_disabled")
-                            .width(24.dp)
-                            .height(btnH)
-                            .bpmBeveledKeycap(
-                                topColor = BpmHardwareColors.KeyDisabledTop,
-                                midColor = BpmHardwareColors.KeyDisabledTop,
-                                bottomColor = BpmHardwareColors.KeyDisabledBottom,
-                                cornerRadius = 3.dp,
-                                enabled = false
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "W",
-                            color = BpmHardwareColors.SilkscreenDisabled,
-                            fontSize = metrics.microFontSp.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+                            .testTag("autofade_wait_toggle")
+                            .width(26.dp)
+                    )
                 }
                 TempoActionButton(
                     label = "B → A",
