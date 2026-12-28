@@ -371,6 +371,116 @@ object TempoDecksIcons {
         }
     }
 
+    val SkipPrevious: ImageVector by lazy {
+        vector("SkipPrevious") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(5f, 6f); lineTo(7.5f, 6f); lineTo(7.5f, 18f); lineTo(5f, 18f); close()
+                moveTo(18.5f, 6f); lineTo(9f, 12f); lineTo(18.5f, 18f); close()
+            }
+        }
+    }
+
+    val SkipNext: ImageVector by lazy {
+        vector("SkipNext") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(5.5f, 6f); lineTo(15f, 12f); lineTo(5.5f, 18f); close()
+                moveTo(16.5f, 6f); lineTo(19f, 6f); lineTo(19f, 18f); lineTo(16.5f, 18f); close()
+            }
+        }
+    }
+
+    val FastRewind: ImageVector by lazy {
+        vector("FastRewind") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(11.5f, 6.5f); lineTo(3.5f, 12f); lineTo(11.5f, 17.5f); close()
+                moveTo(20.5f, 6.5f); lineTo(12.5f, 12f); lineTo(20.5f, 17.5f); close()
+            }
+        }
+    }
+
+    val FastForward: ImageVector by lazy {
+        vector("FastForward") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(3.5f, 6.5f); lineTo(11.5f, 12f); lineTo(3.5f, 17.5f); close()
+                moveTo(12.5f, 6.5f); lineTo(20.5f, 12f); lineTo(12.5f, 17.5f); close()
+            }
+        }
+    }
+
+    val PlayPause: ImageVector by lazy {
+        vector("PlayPause") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(3.5f, 6f); lineTo(12f, 12f); lineTo(3.5f, 18f); close()
+                moveTo(14f, 6f); lineTo(16.5f, 6f); lineTo(16.5f, 18f); lineTo(14f, 18f); close()
+                moveTo(18.5f, 6f); lineTo(21f, 6f); lineTo(21f, 18f); lineTo(18.5f, 18f); close()
+            }
+        }
+    }
+
+    val Eject: ImageVector by lazy {
+        vector("Eject") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 5f); lineTo(19f, 14f); lineTo(5f, 14f); close()
+                moveTo(5f, 16.5f); lineTo(19f, 16.5f); lineTo(19f, 19f); lineTo(5f, 19f); close()
+            }
+        }
+    }
+
+    val ArrowLeft: ImageVector by lazy {
+        vector("ArrowLeft") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(16f, 5.5f); lineTo(7f, 12f); lineTo(16f, 18.5f); close()
+            }
+        }
+    }
+
+    val ArrowRight: ImageVector by lazy {
+        vector("ArrowRight") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(5f, 12f); lineTo(18.5f, 12f)
+                moveTo(13.5f, 7f); lineTo(18.5f, 12f); lineTo(13.5f, 17f)
+            }
+        }
+    }
+
+    val Repeat: ImageVector by lazy {
+        vector("Repeat") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(17f, 5f); lineTo(20f, 8f); lineTo(17f, 11f)
+                moveTo(4f, 11f); lineTo(4f, 9f); lineTo(6f, 8f); lineTo(19.5f, 8f)
+                moveTo(7f, 19f); lineTo(4f, 16f); lineTo(7f, 13f)
+                moveTo(20f, 13f); lineTo(20f, 15f); lineTo(18f, 16f); lineTo(4.5f, 16f)
+            }
+        }
+    }
+
+    val Shuffle: ImageVector by lazy {
+        vector("Shuffle") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 7f); lineTo(9f, 7f); lineTo(15f, 17f); lineTo(20f, 17f)
+                moveTo(17.5f, 14.5f); lineTo(20f, 17f); lineTo(17.5f, 19.5f)
+                moveTo(4f, 17f); lineTo(9f, 17f); lineTo(11f, 13.8f)
+                moveTo(13f, 10.2f); lineTo(15f, 7f); lineTo(20f, 7f)
+                moveTo(17.5f, 4.5f); lineTo(20f, 7f); lineTo(17.5f, 9.5f)
+            }
+        }
+    }
+
     private fun vector(name: String, block: ImageVector.Builder.() -> Unit): ImageVector =
         ImageVector.Builder(
             name = name,

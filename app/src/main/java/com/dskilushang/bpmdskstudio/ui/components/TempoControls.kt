@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,10 +31,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.dskilushang.bpmdskstudio.ui.theme.BpmHardwareColors
 import com.dskilushang.bpmdskstudio.ui.theme.LocalConsoleMetrics
-import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksColors
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksRadii
 import com.dskilushang.bpmdskstudio.ui.theme.TempoDecksSpacing
+import com.dskilushang.bpmdskstudio.ui.theme.bpmBeveledKeycap
 
 enum class TempoButtonStyle {
     PRIMARY,
@@ -42,8 +44,7 @@ enum class TempoButtonStyle {
 }
 
 /**
- * Unified Tempo Decks button component with pressed feedback, optional vector icon,
- * accessible sizing, and consistent color hierarchy.
+ * 3D Beveled Silver/Titanium hardware button matching ALCATECH BPM Studio Pro keycaps.
  */
 @Composable
 fun TempoActionButton(
@@ -74,35 +75,53 @@ fun TempoActionButton(
         TempoButtonStyle.SECONDARY -> metrics.labelFontSp.sp
         TempoButtonStyle.PILL -> metrics.microFontSp.sp
     }
-    val resolvedPadH = horizontalPadding ?: if (style == TempoButtonStyle.PILL) TempoDecksSpacing.Sm else TempoDecksSpacing.Sm
+    val resolvedPadH = horizontalPadding ?: TempoDecksSpacing.Sm
     val resolvedIconSize = iconSize ?: if (style == TempoButtonStyle.PILL) 11.dp else 13.dp
-    val corner = if (style == TempoButtonStyle.PILL) TempoDecksRadii.Xs else TempoDecksRadii.Sm
+    val corner = if (style == TempoButtonStyle.PILL) 3.dp else 4.dp
 
-    val bg = when {
-        !enabled -> TempoDecksColors.ControlDisabledBg
-        pressed -> accent.copy(alpha = 0.38f)
-        active -> accent.copy(alpha = 0.28f)
-        style == TempoButtonStyle.PRIMARY -> accent.copy(alpha = 0.16f)
-        else -> TempoDecksColors.ControlIdleBg
+    val topC = when {
+        !enabled -> BpmHardwareColors.KeyDisabledTop
+        active -> lerp(BpmHardwareColors.KeySilverTop, accent, 0.36f)
+        style == TempoButtonStyle.PRIMARY -> lerp(BpmHardwareColors.KeySilverTop, accent, 0.24f)
+        else -> BpmHardwareColors.KeySilverTop
+    }
+    val midC = when {
+        !enabled -> BpmHardwareColors.KeyDisabledTop
+        active -> lerp(BpmHardwareColors.KeySilverMid, accent, 0.28f)
+        style == TempoButtonStyle.PRIMARY -> lerp(BpmHardwareColors.KeySilverMid, accent, 0.18f)
+        else -> BpmHardwareColors.KeySilverMid
+    }
+    val botC = when {
+        !enabled -> BpmHardwareColors.KeyDisabledBottom
+        active -> lerp(BpmHardwareColors.KeySilverBottom, accent, 0.22f)
+        else -> BpmHardwareColors.KeySilverBottom
     }
     val border = when {
-        !enabled -> TempoDecksColors.ControlDisabledBorder
+        !enabled -> BpmHardwareColors.RimDark
         pressed || active -> accent
-        style == TempoButtonStyle.PRIMARY -> accent.copy(alpha = 0.55f)
-        else -> TempoDecksColors.PanelBorder
+        style == TempoButtonStyle.PRIMARY -> accent.copy(alpha = 0.72f)
+        else -> BpmHardwareColors.RimDark
     }
     val contentColor = when {
-        !enabled -> TempoDecksColors.TextDisabled
-        active || pressed || style == TempoButtonStyle.PRIMARY -> accent
-        else -> TempoDecksColors.TextSecondary
+        !enabled -> BpmHardwareColors.SilkscreenDisabled
+        active || pressed -> accent
+        style == TempoButtonStyle.PRIMARY -> Color.White
+        else -> BpmHardwareColors.SilkscreenText
     }
 
     Row(
         modifier = modifier
             .height(resolvedHeight)
-            .clip(RoundedCornerShape(corner))
-            .background(bg)
-            .border(if (active || pressed) 1.5.dp else 1.dp, border, RoundedCornerShape(corner))
+            .bpmBeveledKeycap(
+                topColor = topC,
+                midColor = midC,
+                bottomColor = botC,
+                bevelHighlight = if (active) accent.copy(alpha = 0.65f) else BpmHardwareColors.BevelHighlight,
+                borderColor = border,
+                cornerRadius = corner,
+                pressed = pressed,
+                enabled = enabled
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -135,7 +154,7 @@ fun TempoActionButton(
 }
 
 /**
- * Square vector icon button with Tempo Decks pressed feedback for compact studio toolbars.
+ * Square 3D metallic hardware icon button for compact studio toolbars.
  */
 @Composable
 fun TempoIconButton(
@@ -154,29 +173,28 @@ fun TempoIconButton(
     val pressed by interactionSource.collectIsPressedAsState()
     val resolvedSize = size ?: metrics.pillButtonHeightDp.dp
 
-    val bg = when {
-        !enabled -> TempoDecksColors.ControlDisabledBg
-        pressed -> accent.copy(alpha = 0.36f)
-        active -> accent.copy(alpha = 0.24f)
-        else -> TempoDecksColors.ControlIdleBg
-    }
-    val border = when {
-        !enabled -> TempoDecksColors.ControlDisabledBorder
-        pressed || active -> accent
-        else -> TempoDecksColors.PanelBorder
-    }
+    val topC = if (active && enabled) lerp(BpmHardwareColors.KeySilverTop, accent, 0.34f) else BpmHardwareColors.KeySilverTop
+    val midC = if (active && enabled) lerp(BpmHardwareColors.KeySilverMid, accent, 0.25f) else BpmHardwareColors.KeySilverMid
+    val botC = if (active && enabled) lerp(BpmHardwareColors.KeySilverBottom, accent, 0.20f) else BpmHardwareColors.KeySilverBottom
+    val border = if (!enabled) BpmHardwareColors.RimDark else if (pressed || active) accent else BpmHardwareColors.RimDark
     val tint = when {
-        !enabled -> TempoDecksColors.TextDisabled
+        !enabled -> BpmHardwareColors.SilkscreenDisabled
         active || pressed -> accent
-        else -> accent.copy(alpha = 0.88f)
+        else -> accent.copy(alpha = 0.92f)
     }
 
     Box(
         modifier = modifier
             .size(resolvedSize)
-            .clip(RoundedCornerShape(TempoDecksRadii.Xs))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(TempoDecksRadii.Xs))
+            .bpmBeveledKeycap(
+                topColor = topC,
+                midColor = midC,
+                bottomColor = botC,
+                borderColor = border,
+                cornerRadius = 3.dp,
+                pressed = pressed,
+                enabled = enabled
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -195,7 +213,7 @@ fun TempoIconButton(
 }
 
 /**
- * Compact status indicator with optional LED dot (used for Deck status, Audio OK, BPM/Format tags).
+ * Recessed metallic status pill with functional hardware LED.
  */
 @Composable
 fun TempoStatusBadge(
@@ -207,15 +225,15 @@ fun TempoStatusBadge(
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalConsoleMetrics.current
-    val borderColor = if (active) accent else TempoDecksColors.PanelBorder
-    val bgColor = if (active) accent.copy(alpha = 0.20f) else TempoDecksColors.PanelElevated
-    val textColor = if (active) accent else TempoDecksColors.TextSubtle
+    val borderColor = if (active) accent.copy(alpha = 0.85f) else BpmHardwareColors.RimSilver.copy(alpha = 0.55f)
+    val bgColor = if (active) BpmHardwareColors.LcdBottom else BpmHardwareColors.GrooveBg
+    val textColor = if (active) accent else BpmHardwareColors.SilkscreenSubtle
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(TempoDecksRadii.Xs))
+            .clip(RoundedCornerShape(3.dp))
             .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(TempoDecksRadii.Xs))
+            .border(1.dp, borderColor, RoundedCornerShape(3.dp))
             .let { base -> if (onClick != null) base.clickable(onClick = onClick) else base }
             .padding(horizontal = TempoDecksSpacing.Sm, vertical = TempoDecksSpacing.Xxs),
         verticalAlignment = Alignment.CenterVertically,
@@ -226,7 +244,8 @@ fun TempoStatusBadge(
                 modifier = Modifier
                     .size(6.dp)
                     .clip(CircleShape)
-                    .background(if (active) accent else TempoDecksColors.TextDisabled)
+                    .background(if (active) accent else BpmHardwareColors.LedOff)
+                    .border(0.6.dp, BpmHardwareColors.RimDark, CircleShape)
             )
         }
         Text(
@@ -240,7 +259,7 @@ fun TempoStatusBadge(
 }
 
 /**
- * Dark recessed rail grouping segmented mode tabs cleanly (Mixer tabs, Live/Edit switch, etc.).
+ * Recessed dark milled channel housing segmented mode buttons cleanly.
  */
 @Composable
 fun TempoSegmentedRail(
@@ -249,9 +268,9 @@ fun TempoSegmentedRail(
 ) {
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(TempoDecksRadii.Sm))
-            .background(TempoDecksColors.LcdBg)
-            .border(1.dp, TempoDecksColors.PanelBorder, RoundedCornerShape(TempoDecksRadii.Sm))
+            .clip(RoundedCornerShape(TempoDecksRadii.Xs))
+            .background(BpmHardwareColors.GrooveBg)
+            .border(1.dp, BpmHardwareColors.RimSilver.copy(alpha = 0.55f), RoundedCornerShape(TempoDecksRadii.Xs))
             .padding(TempoDecksSpacing.Xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(TempoDecksSpacing.Xxs),

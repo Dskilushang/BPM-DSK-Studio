@@ -23,9 +23,14 @@ internal enum class AutoFadeCurve(
     }
 }
 
-internal enum class AutoFadeDirection(val nativeId: Int, val label: String) {
-    A_TO_B(0, "A ▶ B"),
-    B_TO_A(1, "B ▶ A")
+internal enum class AutoFadeDirection(
+    val nativeId: Int,
+    val label: String,
+    val shortLabel: String,
+    val targetCrossfader: Float
+) {
+    A_TO_B(0, "A ▶ B", "A→B", 1f),
+    B_TO_A(1, "B ▶ A", "B→A", 0f)
 }
 
 internal object DjConsoleMath {
@@ -121,5 +126,57 @@ internal object DjConsoleMath {
         val moved = mutable.removeAt(index)
         mutable.add(target, moved)
         return mutable
+    }
+
+    const val PITCH_RANGE_PERCENT = 16f
+    const val PITCH_BEND_PERCENT = 4f
+
+    fun clampPitchPercent(percent: Float, rangePercent: Float = PITCH_RANGE_PERCENT): Float =
+        if (percent.isFinite()) percent.coerceIn(-rangePercent, rangePercent) else 0f
+
+    fun pitchPercentToFader(percent: Float, rangePercent: Float = PITCH_RANGE_PERCENT): Float =
+        ((clampPitchPercent(percent, rangePercent) / rangePercent) * 0.5f + 0.5f).coerceIn(0f, 1f)
+
+    fun faderToPitchPercent(normalized: Float, rangePercent: Float = PITCH_RANGE_PERCENT): Float {
+        if (!normalized.isFinite()) return 0f
+        val raw = (normalized.coerceIn(0f, 1f) - 0.5f) * 2f * rangePercent
+        return if (kotlin.math.abs(raw) < 0.15f) 0f else raw.coerceIn(-rangePercent, rangePercent)
+    }
+
+    fun computeEffectiveBpm(baseBpm: Double?, pitchEnabled: Boolean, pitchPercent: Float): Double? {
+        if (baseBpm == null || !baseBpm.isFinite() || baseBpm <= 0.0) return null
+        if (!pitchEnabled) return baseBpm
+        val ratio = 1.0 + clampPitchPercent(pitchPercent) / 100.0
+        return baseBpm * ratio
+    }
+
+    fun computeSyncPitchPercent(
+        sourceBaseBpm: Double?,
+        targetEffectiveBpm: Double?,
+        rangePercent: Float = PITCH_RANGE_PERCENT
+    ): Float? {
+        if (sourceBaseBpm == null || !sourceBaseBpm.isFinite() || sourceBaseBpm <= 20.0) return null
+        if (targetEffectiveBpm == null || !targetEffectiveBpm.isFinite() || targetEffectiveBpm <= 20.0) return null
+        // Smart octave folding (e.g. 70 BPM <-> 140 BPM)
+        val candidates = listOf(targetEffectiveBpm, targetEffectiveBpm * 2.0, targetEffectiveBpm * 0.5)
+        val bestTarget = candidates.minByOrNull { kotlin.math.abs(it / sourceBaseBpm - 1.0) } ?: targetEffectiveBpm
+        val pct = ((bestTarget / sourceBaseBpm) - 1.0) * 100.0
+        return pct.toFloat().coerceIn(-rangePercent, rangePercent)
+    }
+
+    fun computeAutoLoopSeconds(effectiveBpm: Double?, beats: Int = 4): Double {
+        if (effectiveBpm == null || !effectiveBpm.isFinite() || effectiveBpm !in 40.0..240.0) {
+            return 2.0
+        }
+        return ((60.0 / effectiveBpm) * beats.coerceIn(1, 16)).coerceIn(0.25, 16.0)
+    }
+
+    fun formatPitchPercent(percent: Float, enabled: Boolean): String {
+        val v = if (enabled) clampPitchPercent(percent) else 0f
+        return when {
+            v > 0.05f -> String.format(java.util.Locale.US, "+%.1f%%", v)
+            v < -0.05f -> String.format(java.util.Locale.US, "%.1f%%", v)
+            else -> "0.0%"
+        }
     }
 }

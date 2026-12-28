@@ -76,16 +76,35 @@ data class ConsoleResponsiveMetrics(
             (inner - collapsedDockHeightDp).coerceAtLeast(120f)
         }
     }
+
+    /**
+     * True when the upper console has enough vertical budget to display the authentic
+     * BPM Studio Pro central stack simultaneously: SAMPLE PLAYER on top and CROSSFADE
+     * directly below it (all tablets, and phones such as the Z2453 when the lower
+     * workspace dock is collapsed).
+     *
+     * On height-constrained phone screens with the lower workspace open (e.g. Z2453
+     * 800x360 dp / 760x336 dp), returns false so the center column switches to the
+     * compact PADS / FADE / MIX / EQ selector while keeping MANUAL FADE + A->B / B->A
+     * permanently accessible without overflow.
+     */
+    fun showSimultaneousSampleAndCrossfade(workspaceOpen: Boolean): Boolean =
+        upperConsoleHeightDp(workspaceOpen) >= 250f
 }
 
 /**
  * Pure-Kotlin responsive layout calculator with graceful handling of
- * compact phones (640x360 dp reference), intermediate sizes, and tablets.
+ * compact phones (640x360 dp reference, Z2453 800x360 dp Android 14),
+ * intermediate sizes, and tablets.
  */
 object ConsoleResponsiveCalculator {
 
     const val REFERENCE_COMPACT_WIDTH_DP = 640f
     const val REFERENCE_COMPACT_HEIGHT_DP = 360f
+    const val REFERENCE_Z2453_WIDTH_DP = 800f
+    const val REFERENCE_Z2453_HEIGHT_DP = 360f
+    const val REFERENCE_Z2453_SAFE_WIDTH_DP = 760f
+    const val REFERENCE_Z2453_SAFE_HEIGHT_DP = 336f
     const val MIN_READABLE_FONT_SP = 9.5f
 
     fun classify(widthDp: Float, heightDp: Float): ScreenTier {
@@ -127,7 +146,7 @@ object ConsoleResponsiveCalculator {
         // Proportional mixer width with strict min/max so decks never collapse on 640dp
         // and mixer never looks starved on 1280dp tablets.
         val mixerRatio = when (tier) {
-            ScreenTier.COMPACT_PHONE -> 0.335f
+            ScreenTier.COMPACT_PHONE -> if (safeW >= 740f) 0.305f else 0.335f
             ScreenTier.LARGE_PHONE -> 0.305f
             ScreenTier.TABLET -> 0.285f
         }
@@ -137,7 +156,7 @@ object ConsoleResponsiveCalculator {
         val deckW = ((usableW - mixerW) / 2f).coerceAtLeast(120f)
 
         val topBarH = when (tier) {
-            ScreenTier.COMPACT_PHONE -> 30f
+            ScreenTier.COMPACT_PHONE -> 28f
             ScreenTier.LARGE_PHONE -> 34f
             ScreenTier.TABLET -> 38f
         }
@@ -190,13 +209,13 @@ object ConsoleResponsiveCalculator {
             },
             topBarHeightDp = topBarH,
             upperConsoleWeightOpen = when (tier) {
-                ScreenTier.COMPACT_PHONE -> 0.54f
-                ScreenTier.LARGE_PHONE -> 0.56f
+                ScreenTier.COMPACT_PHONE -> 0.60f
+                ScreenTier.LARGE_PHONE -> 0.58f
                 ScreenTier.TABLET -> 0.58f
             },
             lowerWorkspaceWeightOpen = when (tier) {
-                ScreenTier.COMPACT_PHONE -> 0.46f
-                ScreenTier.LARGE_PHONE -> 0.44f
+                ScreenTier.COMPACT_PHONE -> 0.40f
+                ScreenTier.LARGE_PHONE -> 0.42f
                 ScreenTier.TABLET -> 0.42f
             },
             collapsedDockHeightDp = when (tier) {
