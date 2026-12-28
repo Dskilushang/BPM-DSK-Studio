@@ -249,7 +249,7 @@ class AudioFinalizationAuditTest {
 
     @Test
     fun crossfader_allFiveCurvesAreContinuousAndExactAtExtremes() {
-        for (curve in FadeCurveMode.values()) {
+        for (curve in AutoFadeCurve.values()) {
             val (a0, b0) = DjConsoleMath.evaluateFadeCurve(curve, 0f)
             val (a1, b1) = DjConsoleMath.evaluateFadeCurve(curve, 1f)
             assertEquals("${curve.name} at x=0 must give Deck A = 1.0", 1f, a0, 1e-4f)
@@ -275,7 +275,7 @@ class AudioFinalizationAuditTest {
         val tracker = AutoFadeDiagnosticTracker()
         val start = tracker.onStartCommand(
             newDirection = AutoFadeDirection.A_TO_B,
-            newCurve = FadeCurveMode.CONSTANT_POWER,
+            newCurve = AutoFadeCurve.CONSTANT_POWER,
             newDurationSeconds = 6f,
             currentCrossfader = 0f
         )
@@ -283,7 +283,7 @@ class AudioFinalizationAuditTest {
         assertEquals(1, start.logEvents.size)
         assertTrue(start.logEvents[0].contains("AutoFade START"))
         assertTrue(start.logEvents[0].contains("dir=A→B"))
-        assertTrue(start.logEvents[0].contains("curve=CONST"))
+        assertTrue(start.logEvents[0].contains("curve=PWR"))
         assertTrue(tracker.isTrackingActive())
 
         val p10 = tracker.onTelemetryTick(true, 0.10f, 0.10f, 0.99f, 0.16f)
@@ -312,11 +312,11 @@ class AudioFinalizationAuditTest {
     @Test
     fun autoFadeTracker_handlesTwoSuccessiveCommandsCleanly() {
         val tracker = AutoFadeDiagnosticTracker()
-        val first = tracker.onStartCommand(AutoFadeDirection.A_TO_B, FadeCurveMode.LINEAR, 8f, 0.0f)
+        val first = tracker.onStartCommand(AutoFadeDirection.A_TO_B, AutoFadeCurve.LINEAR, 8f, 0.0f)
         assertTrue(first.shouldStartEngine)
 
         // Second command arrives mid-transition (at x = 0.42) reversing B -> A
-        val second = tracker.onStartCommand(AutoFadeDirection.B_TO_A, FadeCurveMode.S_CURVE, 4f, 0.42f)
+        val second = tracker.onStartCommand(AutoFadeDirection.B_TO_A, AutoFadeCurve.S_CURVE, 4f, 0.42f)
         assertTrue(second.shouldStartEngine)
         assertEquals(2, second.logEvents.size)
         assertTrue(second.logEvents[0].contains("AutoFade CANCEL motif=SUPERSEDED_BY_NEW_COMMAND"))
@@ -330,12 +330,12 @@ class AudioFinalizationAuditTest {
         val tracker = AutoFadeDiagnosticTracker()
 
         // Already at target A -> B when x == 1.0
-        val already = tracker.onStartCommand(AutoFadeDirection.A_TO_B, FadeCurveMode.SMOOTH, 5f, 1.0f)
+        val already = tracker.onStartCommand(AutoFadeDirection.A_TO_B, AutoFadeCurve.SMOOTH, 5f, 1.0f)
         assertFalse(already.shouldStartEngine)
         assertTrue(already.logEvents.single().contains("ALREADY_AT_TARGET"))
 
         // Manual override cancels active fade with explicit reason
-        tracker.onStartCommand(AutoFadeDirection.B_TO_A, FadeCurveMode.SHARP_CUT, 5f, 1.0f)
+        tracker.onStartCommand(AutoFadeDirection.B_TO_A, AutoFadeCurve.SHARP_CUT, 5f, 1.0f)
         val overrideMsg = tracker.onCancel(AutoFadeCancelReason.MANUAL_CROSSFADER_OVERRIDE, 0.62f, 0.08f, 0.92f)
         assertNotNull(overrideMsg)
         assertTrue(overrideMsg!!.contains("motif=MANUAL_CROSSFADER_OVERRIDE"))
@@ -345,7 +345,7 @@ class AudioFinalizationAuditTest {
         assertNull(tracker.onCancel(AutoFadeCancelReason.MANUAL_CROSSFADER_OVERRIDE, 0.55f, 0.27f, 0.73f))
 
         // Explicit USER_STOP
-        tracker.onStartCommand(AutoFadeDirection.A_TO_B, FadeCurveMode.CONSTANT_POWER, 8f, 0.2f)
+        tracker.onStartCommand(AutoFadeDirection.A_TO_B, AutoFadeCurve.CONSTANT_POWER, 8f, 0.2f)
         val stopMsg = tracker.onCancel(AutoFadeCancelReason.USER_STOP, 0.4f, 0.81f, 0.59f)
         assertNotNull(stopMsg)
         assertTrue(stopMsg!!.contains("motif=USER_STOP"))

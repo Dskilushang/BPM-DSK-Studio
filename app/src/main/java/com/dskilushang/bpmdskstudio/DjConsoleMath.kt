@@ -23,9 +23,14 @@ internal enum class AutoFadeCurve(
     }
 }
 
-internal enum class AutoFadeDirection(val nativeId: Int, val label: String) {
-    A_TO_B(0, "A ▶ B"),
-    B_TO_A(1, "B ▶ A")
+internal enum class AutoFadeDirection(
+    val nativeId: Int,
+    val label: String,
+    val shortLabel: String,
+    val targetCrossfader: Float
+) {
+    A_TO_B(0, "A ▶ B", "A→B", 1f),
+    B_TO_A(1, "B ▶ A", "B→A", 0f)
 }
 
 internal object DjConsoleMath {

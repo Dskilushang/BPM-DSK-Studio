@@ -366,8 +366,8 @@ internal fun MixerConsoleState.toEffectiveNativeValues(): EffectiveNativeMixerVa
         deckAVolume = if (deckAMuted) 0f else deckAVolume,
         deckBVolume = if (deckBMuted) 0f else deckBVolume,
         masterVolume = if (masterMuted) 0f else masterVolume,
-        deckAGainDb = deckAGainDb,
-        deckBGainDb = deckBGainDb,
+        deckAGainDb = deckAEq.gainDb,
+        deckBGainDb = deckBEq.gainDb,
         deckALowDb = if (deckAEq.enabled) deckAEq.lowDb else 0f,
         deckAMidDb = if (deckAEq.enabled) deckAEq.midDb else 0f,
         deckAHighDb = if (deckAEq.enabled) deckAEq.highDb else 0f,
@@ -394,7 +394,7 @@ internal enum class AutoFadeCancelReason(val code: String) {
 internal class AutoFadeDiagnosticTracker {
     private var active: Boolean = false
     private var direction: AutoFadeDirection = AutoFadeDirection.A_TO_B
-    private var curve: FadeCurveMode = FadeCurveMode.CONSTANT_POWER
+    private var curve: AutoFadeCurve = AutoFadeCurve.CONSTANT_POWER
     private var durationSeconds: Float = 8f
     private var lastLoggedMilestone: Int = 0
 
@@ -405,7 +405,7 @@ internal class AutoFadeDiagnosticTracker {
 
     fun onStartCommand(
         newDirection: AutoFadeDirection,
-        newCurve: FadeCurveMode,
+        newCurve: AutoFadeCurve,
         newDurationSeconds: Float,
         currentCrossfader: Float
     ): StartOutcome {
