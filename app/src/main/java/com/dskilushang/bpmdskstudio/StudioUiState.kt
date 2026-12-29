@@ -181,10 +181,16 @@ internal object DeckAutoAdvancePolicy {
         if (trackNumber != null && trackNumber > 0) String.format(Locale.US, "%02d", trackNumber) else "--"
 }
 
+internal enum class DeckSyncRole {
+    NONE,
+    MASTER,
+    SLAVE
+}
+
 /**
- * Structural Deck state (low-frequency updates: load, play, pause, stop, cue, modes).
- * Playback playhead position lives in [StudioTelemetryState] so the 65 ms audio loop
- * does not trigger full-screen Compose recompositions.
+ * Structural Deck state (low-frequency updates: load, play, pause, stop, cue, modes, sync role).
+ * Playback playhead position & beat phase telemetry live in [StudioTelemetryState] so the 65 ms
+ * audio loop does not trigger full-screen Compose recompositions.
  */
 internal data class DeckUiState(
     val metadata: DeckTrackMetadata = DeckTrackMetadata(),
@@ -200,6 +206,11 @@ internal data class DeckUiState(
     val pitchPercent: Float = 0f,
     val pitchBendDirection: Int = 0,
     val masterTempo: Boolean = false,
+    val syncRole: DeckSyncRole = DeckSyncRole.NONE,
+    val syncLocked: Boolean = false,
+    val syncMultiplier: Double = 1.0,
+    val firstBeatSeconds: Double = 0.0,
+    val bpmConfidence: Double = 0.0,
     val hotCuesSeconds: List<Float?> = listOf(null, null, null),
     val loopInSeconds: Float? = null,
     val loopOutSeconds: Float? = null,
@@ -210,6 +221,9 @@ internal data class DeckUiState(
 
     fun effectiveBpm(): Double? =
         DjConsoleMath.computeEffectiveBpm(metadata.bpm, pitchEnabled, pitchPercent)
+
+    fun isBpmAmbiguous(): Boolean =
+        loaded && metadata.bpm != null && bpmConfidence in 0.0001..DjConsoleMath.MIN_BEAT_SYNC_CONFIDENCE
 }
 
 /**
@@ -279,6 +293,45 @@ internal class StudioTelemetryState {
 
     var samplePadsPlayingMask: Int by mutableIntStateOf(0)
     var recordingDurationSeconds: Float by mutableFloatStateOf(0f)
+
+    // High-frequency beatgrid phase & sync offset telemetry (isolated from structural Deck state)
+    var deckABeatPhase: Float by mutableFloatStateOf(0f)
+    var deckBBeatPhase: Float by mutableFloatStateOf(0f)
+    var deckAPhaseErrorBeats: Float by mutableFloatStateOf(0f)
+    var deckBPhaseErrorBeats: Float by mutableFloatStateOf(0f)
+    var deckAPhaseErrorMs: Float by mutableFloatStateOf(0f)
+    var deckBPhaseErrorMs: Float by mutableFloatStateOf(0f)
+
+    fun beatPhaseForDeck(deckIndex: Int): Float =
+        if (deckIndex == 0) deckABeatPhase else deckBBeatPhase
+
+    fun phaseErrorBeatsForDeck(deckIndex: Int): Float =
+        if (deckIndex == 0) deckAPhaseErrorBeats else deckBPhaseErrorBeats
+
+    fun phaseErrorMsForDeck(deckIndex: Int): Float =
+        if (deckIndex == 0) deckAPhaseErrorMs else deckBPhaseErrorMs
+
+    fun updateSyncTelemetry(
+        phaseA: Float,
+        phaseB: Float,
+        errBeatsA: Float,
+        errBeatsB: Float,
+        errMsA: Float,
+        errMsB: Float
+    ) {
+        val safePA = TelemetryPolicy.clampUnit(phaseA)
+        val safePB = TelemetryPolicy.clampUnit(phaseB)
+        val safeEA = if (errBeatsA.isFinite()) errBeatsA.coerceIn(-0.5f, 0.5f) else 0f
+        val safeEB = if (errBeatsB.isFinite()) errBeatsB.coerceIn(-0.5f, 0.5f) else 0f
+        val safeMsA = if (errMsA.isFinite()) errMsA.coerceIn(-999f, 999f) else 0f
+        val safeMsB = if (errMsB.isFinite()) errMsB.coerceIn(-999f, 999f) else 0f
+        if (deckABeatPhase != safePA) deckABeatPhase = safePA
+        if (deckBBeatPhase != safePB) deckBBeatPhase = safePB
+        if (deckAPhaseErrorBeats != safeEA) deckAPhaseErrorBeats = safeEA
+        if (deckBPhaseErrorBeats != safeEB) deckBPhaseErrorBeats = safeEB
+        if (deckAPhaseErrorMs != safeMsA) deckAPhaseErrorMs = safeMsA
+        if (deckBPhaseErrorMs != safeMsB) deckBPhaseErrorMs = safeMsB
+    }
 
     fun positionForDeck(deckIndex: Int): Float =
         if (deckIndex == 0) deckAPositionSeconds else deckBPositionSeconds

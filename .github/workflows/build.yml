@@ -55,10 +55,12 @@ jobs:
           "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)"
       - name: Run unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
-      - name: Run native C++17 reference-signal DSP audit (7 scenarios)
+      - name: Run native C++17 reference-signal DSP audit (EQ/Limiter + Pro SYNC/MasterTempo)
         run: |
           g++ -O2 -std=c++17 -Wall -Wextra -Werror tools/dsp_reference_audit.cpp -o /tmp/dsp_reference_audit
           /tmp/dsp_reference_audit
+          g++ -O2 -std=c++17 -Wall -Wextra -Werror tools/sync_dsp_audit.cpp -o /tmp/sync_dsp_audit
+          /tmp/sync_dsp_audit
       - name: Report unit test failures
         if: failure()
         run: |

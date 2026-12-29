@@ -97,6 +97,12 @@ internal fun DeckPanel(
     onPitchBendChange: (Int) -> Unit = {},
     onToggleMasterTempo: () -> Unit = {},
     onSyncBpm: () -> Unit = {},
+    onSetMasterDeck: () -> Unit = {},
+    onCycleSyncSafetyLimit: () -> Unit = {},
+    syncSafetyLimit: DjConsoleMath.SyncSafetyLimit = DjConsoleMath.SyncSafetyLimit.EXTENDED_50,
+    referenceBpm: Double? = null,
+    phaseErrorBeatsProvider: () -> Float = { 0f },
+    phaseErrorMsProvider: () -> Float = { 0f },
     onTriggerHotCue: (Int) -> Unit = {},
     onClearHotCue: (Int) -> Unit = {},
     onToggleLoop: () -> Unit = {},
@@ -127,7 +133,34 @@ internal fun DeckPanel(
 
     val artistText = state.metadata.displayArtist()
     val effectiveBpm = state.effectiveBpm()
-    val bpmValueText = effectiveBpm?.takeIf { it.isFinite() && it > 0.0 }?.roundToInt()?.toString() ?: "--"
+    val bpmValueText = effectiveBpm?.takeIf { it.isFinite() && it > 0.0 }?.let { bpm ->
+        if (state.syncLocked || state.pitchEnabled) {
+            String.format(java.util.Locale.US, "%.1f", bpm)
+        } else {
+            bpm.roundToInt().toString()
+        }
+    } ?: "--"
+    val refBpmText = referenceBpm?.takeIf { it.isFinite() && it > 0.0 }?.let {
+        String.format(java.util.Locale.US, "%.1f", it)
+    }
+    val syncBadgeText = when {
+        state.syncLocked && state.isBpmAmbiguous() -> "BPM?"
+        state.syncLocked && state.syncMultiplier < 0.75 -> "SYNC 1:2"
+        state.syncLocked && state.syncMultiplier > 1.5 -> "SYNC 2:1"
+        state.syncLocked -> "LOCK"
+        state.isBpmAmbiguous() -> "BPM?"
+        else -> null
+    }
+    val roleLabel = when (state.syncRole) {
+        DeckSyncRole.MASTER -> if (compact) "MST" else "MASTER"
+        DeckSyncRole.SLAVE -> if (compact) "SLV" else "SLAVE"
+        DeckSyncRole.NONE -> "MST"
+    }
+    val roleAccent = when (state.syncRole) {
+        DeckSyncRole.MASTER -> BpmHardwareColors.LcdAmber
+        DeckSyncRole.SLAVE -> BpmHardwareColors.LcdCurveCyan
+        DeckSyncRole.NONE -> BpmHardwareColors.SilkscreenSubtle
+    }
     val formatText = state.metadata.displayFormat()
     val trackIndexText = DeckAutoAdvancePolicy.formatTrackIndex(state.trackNumber)
     val pitchColumnWidth = when {
@@ -208,6 +241,17 @@ internal fun DeckPanel(
                         onClick = onStop,
                         modifier = Modifier.testTag("${deckTag}_stop")
                     )
+                    TempoActionButton(
+                        label = roleLabel,
+                        accent = roleAccent,
+                        style = TempoButtonStyle.PILL,
+                        active = state.syncRole != DeckSyncRole.NONE,
+                        enabled = state.loaded && !state.loading,
+                        height = hdrBtnH,
+                        horizontalPadding = if (compact) 4.dp else 6.dp,
+                        onClick = onSetMasterDeck,
+                        modifier = Modifier.testTag("${deckTag}_master_role")
+                    )
                 }
                 TempoStatusBadge(
                     label = statusLabel,
@@ -283,9 +327,28 @@ internal fun DeckPanel(
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                if (!compact) {
+                                if (syncBadgeText != null) {
+                                    Text(
+                                        text = syncBadgeText,
+                                        color = if (state.isBpmAmbiguous()) BpmHardwareColors.LedAmber else BpmHardwareColors.LedGreen,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = (metrics.microFontSp - 0.5f).coerceAtLeast(7f).sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (refBpmText != null && state.syncRole == DeckSyncRole.SLAVE && !compact) {
+                                    Text(
+                                        text = "REF $refBpmText",
+                                        color = BpmHardwareColors.LcdCurveCyan,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = (metrics.microFontSp - 0.5f).coerceAtLeast(7f).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                } else if (!compact) {
                                     Text(
                                         text = "BPM",
                                         color = BpmHardwareColors.LcdAmber,
@@ -296,7 +359,11 @@ internal fun DeckPanel(
                                 }
                                 Text(
                                     text = bpmValueText,
-                                    color = if (bpmValueText != "--") BpmHardwareColors.LcdBpmRed else BpmHardwareColors.SilkscreenDisabled,
+                                    color = if (bpmValueText != "--") {
+                                        if (state.syncLocked) BpmHardwareColors.LedGreen else BpmHardwareColors.LcdBpmRed
+                                    } else {
+                                        BpmHardwareColors.SilkscreenDisabled
+                                    },
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = metrics.microFontSp.sp,
                                     fontWeight = FontWeight.Black,
@@ -347,6 +414,20 @@ internal fun DeckPanel(
                                 fontSize = metrics.microFontSp.sp,
                                 fontWeight = if (state.cueSeconds > 0f) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1
+                            )
+                        }
+
+                        // Live rhythmic Beat-Phase Offset strip (visible when Slave or comparing to Master)
+                        if (state.loaded && referenceBpm != null && state.syncRole != DeckSyncRole.MASTER) {
+                            DeckPhaseOffsetStrip(
+                                phaseErrorBeatsProvider = phaseErrorBeatsProvider,
+                                phaseErrorMsProvider = phaseErrorMsProvider,
+                                syncLocked = state.syncLocked,
+                                refBpmText = if (compact) refBpmText else null,
+                                dense = denseVertical,
+                                modifier = Modifier
+                                    .testTag("${deckTag}_phase_meter")
+                                    .fillMaxWidth()
                             )
                         }
 
@@ -615,11 +696,13 @@ internal fun DeckPanel(
                     width = pitchColumnWidth,
                     expanded = !compact && metrics.estimatedDeckWidthDp >= 330f,
                     dense = denseVertical,
+                    syncSafetyLimit = syncSafetyLimit,
                     onTogglePitch = onTogglePitch,
                     onPitchPercentChange = onPitchPercentChange,
                     onPitchBendChange = onPitchBendChange,
                     onToggleMasterTempo = onToggleMasterTempo,
                     onSyncBpm = onSyncBpm,
+                    onCycleSyncSafetyLimit = onCycleSyncSafetyLimit,
                     onTriggerHotCue = onTriggerHotCue,
                     onClearHotCue = onClearHotCue
                 )
@@ -660,6 +743,80 @@ private fun DeckLcdLevelStrip(
     }
 }
 
+@Composable
+private fun DeckPhaseOffsetStrip(
+    phaseErrorBeatsProvider: () -> Float,
+    phaseErrorMsProvider: () -> Float,
+    syncLocked: Boolean,
+    refBpmText: String?,
+    dense: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val metrics = LocalConsoleMetrics.current
+    val errBeats = phaseErrorBeatsProvider().coerceIn(-0.5f, 0.5f)
+    val errMs = phaseErrorMsProvider()
+    val inPhase = kotlin.math.abs(errBeats) <= 0.04f
+    val dotColor = when {
+        inPhase && syncLocked -> BpmHardwareColors.LedGreen
+        inPhase -> BpmHardwareColors.LcdCurveCyan
+        kotlin.math.abs(errBeats) <= 0.14f -> BpmHardwareColors.LedAmber
+        else -> BpmHardwareColors.LedRed
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (refBpmText != null) {
+            Text(
+                text = "REF $refBpmText",
+                color = BpmHardwareColors.LcdCurveCyan,
+                fontFamily = FontFamily.Monospace,
+                fontSize = (metrics.microFontSp - 1f).coerceAtLeast(6.5f).sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+        Canvas(
+            modifier = Modifier
+                .weight(1f)
+                .height(if (dense) 4.dp else 5.dp)
+        ) {
+            val midX = size.width * 0.5f
+            drawRoundRect(
+                color = BpmHardwareColors.LcdTrackOff,
+                topLeft = Offset(0f, size.height * 0.25f),
+                size = Size(size.width, size.height * 0.5f),
+                cornerRadius = CornerRadius(1.dp.toPx())
+            )
+            // Center 0 ms beat-lock reference tick
+            drawLine(
+                color = BpmHardwareColors.LcdAmber.copy(alpha = 0.85f),
+                start = Offset(midX, 0f),
+                end = Offset(midX, size.height),
+                strokeWidth = 1.dp.toPx()
+            )
+            // Live phase offset marker (-0.5..+0.5 beat mapped to left..right)
+            val normPos = (0.5f + errBeats).coerceIn(0.04f, 0.96f)
+            val markerX = normPos * size.width
+            drawCircle(
+                color = dotColor,
+                radius = (size.height * 0.5f).coerceAtLeast(2.dp.toPx()),
+                center = Offset(markerX, size.height * 0.5f)
+            )
+        }
+        Text(
+            text = DjConsoleMath.formatPhaseOffsetMs(errMs),
+            color = dotColor,
+            fontFamily = FontFamily.Monospace,
+            fontSize = (metrics.microFontSp - 1f).coerceAtLeast(6.5f).sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BpmPitchActiveColumn(
@@ -670,21 +827,28 @@ private fun BpmPitchActiveColumn(
     width: Dp,
     expanded: Boolean,
     dense: Boolean,
+    syncSafetyLimit: DjConsoleMath.SyncSafetyLimit,
     onTogglePitch: () -> Unit,
     onPitchPercentChange: (Float) -> Unit,
     onPitchBendChange: (Int) -> Unit,
     onToggleMasterTempo: () -> Unit,
     onSyncBpm: () -> Unit,
+    onCycleSyncSafetyLimit: () -> Unit,
     onTriggerHotCue: (Int) -> Unit,
     onClearHotCue: (Int) -> Unit
 ) {
     val metrics = LocalConsoleMetrics.current
-    val dirArrow = if (deckIndex == 0) TempoDecksIcons.ArrowRight else TempoDecksIcons.ArrowLeft
     val keyH = if (dense) 16.dp else 19.dp
-    val faderNorm = DjConsoleMath.pitchPercentToFader(state.pitchPercent)
+    val faderRange = if (kotlin.math.abs(state.pitchPercent) > DjConsoleMath.PITCH_RANGE_PERCENT) {
+        ((syncSafetyLimit.maxRatio - 1f) * 100f).coerceAtLeast(DjConsoleMath.PITCH_RANGE_PERCENT)
+    } else {
+        DjConsoleMath.PITCH_RANGE_PERCENT
+    }
+    val faderNorm = DjConsoleMath.pitchPercentToFader(state.pitchPercent, faderRange)
     val pitchText = DjConsoleMath.formatPitchPercent(state.pitchPercent, state.pitchEnabled)
     val hcLabels = listOf("A", "B", "C")
     val deckReady = state.loaded && !state.loading
+    val syncAccent = if (state.syncLocked) BpmHardwareColors.LedGreen else accent
 
     Column(
         modifier = Modifier
@@ -726,15 +890,15 @@ private fun BpmPitchActiveColumn(
                             onClick = onTogglePitch,
                             modifier = Modifier.testTag("${deckTag}_pitch_on").weight(1f)
                         )
-                        HardwareMicroIconKey(
-                            icon = dirArrow,
-                            contentDescription = "Sync BPM",
+                        HardwareMicroKey(
+                            label = "SYNC",
                             height = keyH,
-                            active = false,
-                            accent = accent,
+                            active = state.syncLocked,
+                            accent = syncAccent,
                             enabled = deckReady,
                             onClick = onSyncBpm,
-                            modifier = Modifier.testTag("${deckTag}_pitch_sync").weight(1f)
+                            onLongClick = onCycleSyncSafetyLimit,
+                            modifier = Modifier.testTag("${deckTag}_pitch_sync").weight(1.15f)
                         )
                     }
                     DeckSectionMicroLabel("P.BEND", disabled = false)
@@ -761,10 +925,19 @@ private fun BpmPitchActiveColumn(
                             modifier = Modifier.testTag("${deckTag}_pitch_bend_up").weight(1f)
                         )
                     }
+                    HardwareMicroKey(
+                        label = syncSafetyLimit.shortLabel,
+                        height = if (dense) 14.dp else 16.dp,
+                        active = syncSafetyLimit != DjConsoleMath.SyncSafetyLimit.STANDARD_16,
+                        accent = BpmHardwareColors.LcdAmber,
+                        enabled = true,
+                        onClick = onCycleSyncSafetyLimit,
+                        modifier = Modifier.testTag("${deckTag}_sync_range").fillMaxWidth()
+                    )
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = pitchText,
-                        color = if (state.pitchEnabled) accent else BpmHardwareColors.SilkscreenSubtle,
+                        color = if (state.syncLocked) BpmHardwareColors.LedGreen else if (state.pitchEnabled) accent else BpmHardwareColors.SilkscreenSubtle,
                         fontFamily = FontFamily.Monospace,
                         fontSize = metrics.microFontSp.sp,
                         fontWeight = FontWeight.Bold,
@@ -799,8 +972,8 @@ private fun BpmPitchActiveColumn(
                     }
                     TempoVerticalFader(
                         value = faderNorm,
-                        accent = if (state.pitchEnabled) accent else BpmHardwareColors.SilkscreenSubtle,
-                        onValueChange = { norm -> onPitchPercentChange(DjConsoleMath.faderToPitchPercent(norm)) },
+                        accent = if (state.syncLocked) BpmHardwareColors.LedGreen else if (state.pitchEnabled) accent else BpmHardwareColors.SilkscreenSubtle,
+                        onValueChange = { norm -> onPitchPercentChange(DjConsoleMath.faderToPitchPercent(norm, faderRange)) },
                         resetValue = 0.5f,
                         enabled = true,
                         centerDetent = true,
@@ -852,17 +1025,17 @@ private fun BpmPitchActiveColumn(
                     accent = BpmHardwareColors.LedGreen,
                     enabled = true,
                     onClick = onTogglePitch,
-                    modifier = Modifier.testTag("${deckTag}_pitch_on").weight(1.2f)
+                    modifier = Modifier.testTag("${deckTag}_pitch_on").weight(0.85f)
                 )
-                HardwareMicroIconKey(
-                    icon = dirArrow,
-                    contentDescription = "Sync BPM",
+                HardwareMicroKey(
+                    label = if (width < 52.dp) "SYN" else "SYNC",
                     height = keyH,
-                    active = false,
-                    accent = accent,
+                    active = state.syncLocked,
+                    accent = syncAccent,
                     enabled = deckReady,
                     onClick = onSyncBpm,
-                    modifier = Modifier.testTag("${deckTag}_pitch_sync").weight(0.8f)
+                    onLongClick = onCycleSyncSafetyLimit,
+                    modifier = Modifier.testTag("${deckTag}_pitch_sync").weight(1.15f)
                 )
             }
             Row(
@@ -896,8 +1069,8 @@ private fun BpmPitchActiveColumn(
             ) {
                 TempoVerticalFader(
                     value = faderNorm,
-                    accent = if (state.pitchEnabled) accent else BpmHardwareColors.SilkscreenSubtle,
-                    onValueChange = { norm -> onPitchPercentChange(DjConsoleMath.faderToPitchPercent(norm)) },
+                    accent = if (state.syncLocked) BpmHardwareColors.LedGreen else if (state.pitchEnabled) accent else BpmHardwareColors.SilkscreenSubtle,
+                    onValueChange = { norm -> onPitchPercentChange(DjConsoleMath.faderToPitchPercent(norm, faderRange)) },
                     resetValue = 0.5f,
                     enabled = true,
                     centerDetent = true,

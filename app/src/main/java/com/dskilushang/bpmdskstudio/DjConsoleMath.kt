@@ -129,10 +129,56 @@ internal object DjConsoleMath {
     }
 
     const val PITCH_RANGE_PERCENT = 16f
+    const val EXTENDED_MIN_PITCH_PERCENT = -50f
+    const val EXTENDED_MAX_PITCH_PERCENT = 100f
     const val PITCH_BEND_PERCENT = 4f
+    const val MIN_BEAT_SYNC_CONFIDENCE = 0.35
+
+    enum class SyncSafetyLimit(
+        val label: String,
+        val shortLabel: String,
+        val minRatio: Float,
+        val maxRatio: Float
+    ) {
+        STANDARD_16("±16%", "±16", 0.84f, 1.16f),
+        EXTENDED_50("±50%", "±50", 0.50f, 1.50f),
+        WIDE_100("WIDE", "2×", 0.50f, 2.00f);
+
+        fun next(): SyncSafetyLimit = when (this) {
+            STANDARD_16 -> EXTENDED_50
+            EXTENDED_50 -> WIDE_100
+            WIDE_100 -> STANDARD_16
+        }
+    }
+
+    enum class SyncTempoRelation(val multiplier: Double, val badge: String) {
+        DIRECT(1.0, "1:1"),
+        HALF_TIME(0.5, "1:2"),
+        DOUBLE_TIME(2.0, "2:1")
+    }
+
+    data class ProSyncPlan(
+        val slaveBaseBpm: Double,
+        val masterEffectiveBpm: Double,
+        val relation: SyncTempoRelation,
+        val targetRatio: Double,
+        val pitchPercent: Float,
+        val resultingDeckBpm: Double,
+        val clampedBySafetyLimit: Boolean
+    )
 
     fun clampPitchPercent(percent: Float, rangePercent: Float = PITCH_RANGE_PERCENT): Float =
         if (percent.isFinite()) percent.coerceIn(-rangePercent, rangePercent) else 0f
+
+    fun clampExtendedPitchPercent(
+        percent: Float,
+        safetyLimit: SyncSafetyLimit = SyncSafetyLimit.WIDE_100
+    ): Float {
+        if (!percent.isFinite()) return 0f
+        val minPct = (safetyLimit.minRatio - 1f) * 100f
+        val maxPct = (safetyLimit.maxRatio - 1f) * 100f
+        return percent.coerceIn(minPct, maxPct)
+    }
 
     fun pitchPercentToFader(percent: Float, rangePercent: Float = PITCH_RANGE_PERCENT): Float =
         ((clampPitchPercent(percent, rangePercent) / rangePercent) * 0.5f + 0.5f).coerceIn(0f, 1f)
@@ -146,7 +192,12 @@ internal object DjConsoleMath {
     fun computeEffectiveBpm(baseBpm: Double?, pitchEnabled: Boolean, pitchPercent: Float): Double? {
         if (baseBpm == null || !baseBpm.isFinite() || baseBpm <= 0.0) return null
         if (!pitchEnabled) return baseBpm
-        val ratio = 1.0 + clampPitchPercent(pitchPercent) / 100.0
+        val safePct = if (pitchPercent.isFinite()) {
+            pitchPercent.coerceIn(EXTENDED_MIN_PITCH_PERCENT, EXTENDED_MAX_PITCH_PERCENT)
+        } else {
+            0f
+        }
+        val ratio = 1.0 + safePct / 100.0
         return baseBpm * ratio
     }
 
@@ -164,6 +215,110 @@ internal object DjConsoleMath {
         return pct.toFloat().coerceIn(-rangePercent, rangePercent)
     }
 
+    /**
+     * Pro VirtualDJ-grade BPM + Half/Double-Time sync planner matching C++ AudioEngine::computeSyncMultiplier:
+     * - Direct 1:1 for all practical DJ tempo spans including 90->120 (+33.3%), 120->90 (-25%),
+     *   100->128 (+28%), 128->100 (-21.9%) — NEVER wrongly folded or capped at ±16%.
+     * - Clean Half-Time (1:2) / Double-Time (2:1) when direct ratio > 1.45 or < 0.62 and
+     *   octave-folded ratio is decisively closer to 1.0 (e.g. 70<->140 BPM).
+     */
+    fun computeProSyncPlan(
+        slaveBaseBpm: Double?,
+        masterEffectiveBpm: Double?,
+        safetyLimit: SyncSafetyLimit = SyncSafetyLimit.EXTENDED_50,
+        allowHalfDouble: Boolean = true
+    ): ProSyncPlan? {
+        if (slaveBaseBpm == null || !slaveBaseBpm.isFinite() || slaveBaseBpm <= 20.0) return null
+        if (masterEffectiveBpm == null || !masterEffectiveBpm.isFinite() || masterEffectiveBpm <= 20.0) return null
+
+        val directRatio = masterEffectiveBpm / slaveBaseBpm
+        var relation = SyncTempoRelation.DIRECT
+        if (allowHalfDouble && (directRatio > 1.45 || directRatio < 0.62)) {
+            val halfRatio = (masterEffectiveBpm * 0.5) / slaveBaseBpm
+            val doubleRatio = (masterEffectiveBpm * 2.0) / slaveBaseBpm
+            val directDist = kotlin.math.abs(directRatio - 1.0)
+            val halfDist = kotlin.math.abs(halfRatio - 1.0)
+            val doubleDist = kotlin.math.abs(doubleRatio - 1.0)
+            if (halfDist <= doubleDist && halfDist + 0.15 < directDist) {
+                relation = SyncTempoRelation.HALF_TIME
+            } else if (doubleDist < halfDist && doubleDist + 0.15 < directDist) {
+                relation = SyncTempoRelation.DOUBLE_TIME
+            }
+        }
+
+        val rawRatio = (masterEffectiveBpm * relation.multiplier) / slaveBaseBpm
+        val clampedRatio = rawRatio.coerceIn(safetyLimit.minRatio.toDouble(), safetyLimit.maxRatio.toDouble())
+        val wasClamped = kotlin.math.abs(clampedRatio - rawRatio) > 1e-4
+        val pitchPct = ((clampedRatio - 1.0) * 100.0).toFloat()
+        return ProSyncPlan(
+            slaveBaseBpm = slaveBaseBpm,
+            masterEffectiveBpm = masterEffectiveBpm,
+            relation = relation,
+            targetRatio = clampedRatio,
+            pitchPercent = pitchPct,
+            resultingDeckBpm = slaveBaseBpm * clampedRatio,
+            clampedBySafetyLimit = wasClamped
+        )
+    }
+
+    fun wrapPhaseHalf(diff: Double): Double {
+        if (!diff.isFinite()) return 0.0
+        var w = diff % 1.0
+        if (w > 0.5) w -= 1.0
+        if (w < -0.5) w += 1.0
+        return w
+    }
+
+    fun computeBeatPhase(positionSeconds: Double, baseBpm: Double, firstBeatSeconds: Double): Double {
+        if (!positionSeconds.isFinite() || !baseBpm.isFinite() || baseBpm <= 20.0) return 0.0
+        val period = 60.0 / baseBpm
+        val beatPos = (positionSeconds - firstBeatSeconds) / period
+        var frac = beatPos - kotlin.math.floor(beatPos)
+        if (frac < 0.0) frac += 1.0
+        if (frac >= 1.0) frac = 0.0
+        return frac
+    }
+
+    fun computeSignedPhaseErrorBeats(
+        slavePosSec: Double,
+        slaveBaseBpm: Double,
+        slaveFirstBeatSec: Double,
+        masterPosSec: Double,
+        masterBaseBpm: Double,
+        masterFirstBeatSec: Double,
+        multiplier: Double = 1.0
+    ): Double {
+        if (slaveBaseBpm <= 20.0 || masterBaseBpm <= 20.0) return 0.0
+        val masterBeatPos = (masterPosSec - masterFirstBeatSec) / (60.0 / masterBaseBpm)
+        val slaveBeatPos = (slavePosSec - slaveFirstBeatSec) / (60.0 / slaveBaseBpm)
+        val targetSlavePhase = (multiplier * masterBeatPos) - kotlin.math.floor(multiplier * masterBeatPos)
+        val actualSlavePhase = slaveBeatPos - kotlin.math.floor(slaveBeatPos)
+        return wrapPhaseHalf(actualSlavePhase - targetSlavePhase)
+    }
+
+    fun computeAlignedPositionSeconds(
+        slavePosSec: Double,
+        slaveDurationSec: Double,
+        slaveBaseBpm: Double,
+        errSlaveBeats: Double
+    ): Double {
+        if (slaveBaseBpm <= 20.0 || slaveDurationSec <= 0.0) return slavePosSec.coerceAtLeast(0.0)
+        val slavePeriod = 60.0 / slaveBaseBpm
+        var aligned = slavePosSec - errSlaveBeats * slavePeriod
+        if (aligned < 0.0) aligned += slavePeriod
+        return clampCuePosition(aligned, slaveDurationSec)
+    }
+
+    fun formatPhaseOffsetMs(errorMs: Float): String {
+        if (!errorMs.isFinite()) return "0ms"
+        val r = errorMs.roundToInt()
+        return when {
+            r > 0 -> "+${r}ms"
+            r < 0 -> "${r}ms"
+            else -> "0ms"
+        }
+    }
+
     fun computeAutoLoopSeconds(effectiveBpm: Double?, beats: Int = 4): Double {
         if (effectiveBpm == null || !effectiveBpm.isFinite() || effectiveBpm !in 40.0..240.0) {
             return 2.0
@@ -172,7 +327,11 @@ internal object DjConsoleMath {
     }
 
     fun formatPitchPercent(percent: Float, enabled: Boolean): String {
-        val v = if (enabled) clampPitchPercent(percent) else 0f
+        val v = if (enabled && percent.isFinite()) {
+            percent.coerceIn(EXTENDED_MIN_PITCH_PERCENT, EXTENDED_MAX_PITCH_PERCENT)
+        } else {
+            0f
+        }
         return when {
             v > 0.05f -> String.format(java.util.Locale.US, "+%.1f%%", v)
             v < -0.05f -> String.format(java.util.Locale.US, "%.1f%%", v)

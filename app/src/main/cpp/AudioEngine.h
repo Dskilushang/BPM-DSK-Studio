@@ -44,12 +44,29 @@ public:
     std::string cupDeck(int deckIndex);
     double getDeckCueSeconds(int deckIndex) const noexcept;
 
-    // Real Pitch / Speed, Pitch Bend (Nudge), Master Tempo (Key-Lock) & Detected BPM
+    // Real Pitch / Speed, Pitch Bend (Nudge), Master Tempo (Key-Lock), Beatgrid & Pro SYNC
     void setDeckPitchEnabled(int deckIndex, bool enabled) noexcept;
     void setDeckPitchPercent(int deckIndex, float percent) noexcept;
     void setDeckPitchBendPercent(int deckIndex, float bendPercent) noexcept;
     void setDeckMasterTempoEnabled(int deckIndex, bool enabled) noexcept;
+    void setDeckBpmOverride(int deckIndex, double bpm) noexcept;
     double getDeckDetectedBpm(int deckIndex) const noexcept;
+    double getDeckEffectiveBpm(int deckIndex) const noexcept;
+    double getDeckEffectiveSpeedRatio(int deckIndex) const noexcept;
+    double getDeckFirstBeatSeconds(int deckIndex) const noexcept;
+    double getDeckBpmConfidence(int deckIndex) const noexcept;
+    double getDeckBeatPhase(int deckIndex) const noexcept;
+    double getDeckPhaseErrorBeats(int deckIndex) const noexcept;
+    double getDeckPhaseErrorMs(int deckIndex) const noexcept;
+
+    // Master / Slave BPM + Beat Sync controls
+    void setMasterDeck(int deckIndex) noexcept;
+    int getMasterDeck() const noexcept;
+    void setSyncSafetyLimits(float minRatio, float maxRatio) noexcept;
+    bool enableDeckSync(int slaveDeckIndex, bool beatAlign, bool allowHalfDouble) noexcept;
+    void disableDeckSync(int deckIndex) noexcept;
+    bool isDeckSyncLocked(int deckIndex) const noexcept;
+    double getDeckSyncMultiplier(int deckIndex) const noexcept;
 
     // Real Hot Cues (A / B / C)
     double triggerDeckHotCue(int deckIndex, int slot);
@@ -217,20 +234,37 @@ private:
     };
 
     /**
-     * Zero-allocation Hann-windowed dual-tap OLA stereo pitch shifter for Master Tempo (Key-Lock).
+     * Zero-allocation WSOLA-lite Correlation-Aligned Cubic Hermite Stereo Pitch Shifter
+     * for Master Tempo (Key-Lock) across extended DJ sync ratios (0.5x .. 2.0x).
      */
     struct StereoPitchShifter {
-        static constexpr int kRingSize = 4096;
+        static constexpr int kRingSize = 8192;
         static constexpr int kRingMask = kRingSize - 1;
-        static constexpr int kWindowSize = 1024;
+        static constexpr int kWindowSize = 2048;
+        static constexpr int kSearchRadius = 128;
+        static constexpr int kCorrLength = 64;
 
         std::array<float, kRingSize> ringL{};
         std::array<float, kRingSize> ringR{};
         int writePos{0};
         double phase{0.0};
+        double prevP1{0.0};
+        double prevP2{0.5};
+        double tapOffset1{0.0};
+        double tapOffset2{0.0};
+        float wetMix{0.0F};
 
         void reset() noexcept;
-        void process(float* left, float* right, int numSamples, double pitchFactor) noexcept;
+        void process(float* left, float* right, int numSamples, double pitchFactor, bool enabled, double sampleRate) noexcept;
+    private:
+        float readCubic(const std::array<float, kRingSize>& ring, double delay) const noexcept;
+        double findBestCorrelationOffset(double baseDelay, double refDelay) const noexcept;
+    };
+
+    struct BeatGridAnalysis {
+        double bpm{0.0};
+        double firstBeatSeconds{0.0};
+        double confidence{0.0};
     };
 
     /**
@@ -288,12 +322,22 @@ private:
         std::atomic<float> preFaderPeak{0.0F};
         std::atomic<double> cuePositionSeconds{0.0};
 
-        // Pitch / Bend / Master Tempo / BPM
+        // Pitch / Bend / Master Tempo / Beatgrid / Pro SYNC
         std::atomic<bool> pitchEnabled{false};
         std::atomic<float> pitchPercent{0.0F};
         std::atomic<float> pitchBendPercent{0.0F};
         std::atomic<bool> masterTempoEnabled{false};
         std::atomic<double> detectedBpm{0.0};
+        std::atomic<double> activeBpm{0.0};
+        std::atomic<double> firstBeatSeconds{0.0};
+        std::atomic<double> bpmConfidence{0.0};
+        std::atomic<bool> syncLocked{false};
+        std::atomic<double> syncMultiplier{1.0};
+        std::atomic<double> effectiveSpeedRatio{1.0};
+        std::atomic<double> beatPhase{0.0};
+        std::atomic<double> phaseErrorBeats{0.0};
+        std::atomic<double> phaseErrorMs{0.0};
+        double smoothedPllCorrection{0.0};
 
         // Hot Cues A/B/C (-1.0 = unset)
         std::array<std::atomic<double>, kNumHotCues> hotCuesSeconds;
@@ -343,13 +387,19 @@ private:
     static bool isValidHotCueSlot(int slot) noexcept;
     static bool isAtEndOfTrack(const juce::AudioTransportSource& transport) noexcept;
     static double clampCuePosition(double candidateSeconds, double durationSeconds) noexcept;
-    static double detectBpmFromReader(juce::AudioFormatReader& reader);
+    static BeatGridAnalysis analyzeBeatGridFromReader(juce::AudioFormatReader& reader);
+    static double computeSyncMultiplier(double slaveBpm, double masterEffBpm, bool allowHalfDouble) noexcept;
+    static double wrapPhaseHalf(double diff) noexcept;
+    static double computeDeckPhaseAt(const DeckChannel& deck, double posSeconds) noexcept;
+    void alignSlavePhaseNow(int slaveDeckIndex, int masterDeckIndex, double multiplier) noexcept;
+    double computeDeckBaseSpeedRatio(const DeckChannel& deck) const noexcept;
     static void configureHighPass64(Biquad64& filter, double sampleRate, double cutoffHz, double q) noexcept;
     static void configureLowShelf64(Biquad64& filter, double sampleRate, double cutoffHz, double q, double gainDb) noexcept;
     static void configurePeak64(Biquad64& filter, double sampleRate, double centerHz, double q, double gainDb) noexcept;
     static void configureHighShelf64(Biquad64& filter, double sampleRate, double cutoffHz, double q, double gainDb) noexcept;
     void updateDeckFilters(DeckChannel& deck, double sampleRate, bool forceUpdate) noexcept;
     void processDeckChunk(
+        int deckIndex,
         DeckChannel& deck,
         int numSamples,
         double sampleRate,
@@ -407,6 +457,11 @@ private:
     float smoothedFadeGainB{0.70710678F};
     float smoothedMasterGain{0.85F};
     float gainSmoothingAlpha{0.003F};
+
+    std::atomic<int> masterDeckIndex{-1};
+    std::atomic<float> syncMinRatio{0.50F};
+    std::atomic<float> syncMaxRatio{1.50F};
+    std::atomic<bool> syncAllowHalfDouble{true};
 
     std::atomic<float> masterVolume{0.85F};
     std::atomic<bool> masterAgcEnabled{false};

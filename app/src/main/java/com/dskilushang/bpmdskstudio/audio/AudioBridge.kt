@@ -81,7 +81,22 @@ object AudioBridge {
     external fun nativeSetDeckPitchPercent(deckIndex: Int, percent: Float)
     external fun nativeSetDeckPitchBendPercent(deckIndex: Int, bendPercent: Float)
     external fun nativeSetDeckMasterTempoEnabled(deckIndex: Int, enabled: Boolean)
+    external fun nativeSetDeckBpmOverride(deckIndex: Int, bpm: Double)
     external fun nativeGetDeckDetectedBpm(deckIndex: Int): Double
+    external fun nativeGetDeckEffectiveBpm(deckIndex: Int): Double
+    external fun nativeGetDeckEffectiveSpeedRatio(deckIndex: Int): Double
+    external fun nativeGetDeckFirstBeatSeconds(deckIndex: Int): Double
+    external fun nativeGetDeckBpmConfidence(deckIndex: Int): Double
+    external fun nativeGetDeckBeatPhase(deckIndex: Int): Double
+    external fun nativeGetDeckPhaseErrorBeats(deckIndex: Int): Double
+    external fun nativeGetDeckPhaseErrorMs(deckIndex: Int): Double
+    external fun nativeSetMasterDeck(deckIndex: Int)
+    external fun nativeGetMasterDeck(): Int
+    external fun nativeSetSyncSafetyLimits(minRatio: Float, maxRatio: Float)
+    external fun nativeEnableDeckSync(slaveDeckIndex: Int, beatAlign: Boolean, allowHalfDouble: Boolean): Boolean
+    external fun nativeDisableDeckSync(deckIndex: Int)
+    external fun nativeIsDeckSyncLocked(deckIndex: Int): Boolean
+    external fun nativeGetDeckSyncMultiplier(deckIndex: Int): Double
 
     external fun nativeTriggerDeckHotCue(deckIndex: Int, slot: Int): Double
     external fun nativeClearDeckHotCue(deckIndex: Int, slot: Int)

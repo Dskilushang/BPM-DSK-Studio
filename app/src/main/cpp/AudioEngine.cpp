@@ -15,11 +15,15 @@ constexpr float kMinEqDb = -18.0F;
 constexpr float kMaxEqDb = 12.0F;
 constexpr float kMinFadeDurationSec = 1.0F;
 constexpr float kMaxFadeDurationSec = 30.0F;
-constexpr float kMinPitchPercent = -16.0F;
-constexpr float kMaxPitchPercent = 16.0F;
+constexpr float kMinPitchPercent = -50.0F;
+constexpr float kMaxPitchPercent = 100.0F;
 constexpr float kMinPitchBendPercent = -8.0F;
 constexpr float kMaxPitchBendPercent = 8.0F;
 constexpr double kMinLoopLengthSec = 0.08;
+constexpr double kMinBeatSyncConfidence = 0.35;
+constexpr double kPllPhaseDeadbandBeats = 0.002;
+constexpr double kPllProportionalGain = 0.22;
+constexpr double kPllMaxCorrectionRatio = 0.025;
 
 // Authentic DJ 3-band EQ frequencies + 4th-order Butterworth 30 Hz subsonic HPF (-24 dB/oct)
 constexpr double kPi64 = 3.14159265358979323846;
@@ -206,10 +210,83 @@ void AudioEngine::StereoPitchShifter::reset() noexcept {
     ringR.fill(0.0F);
     writePos = 0;
     phase = 0.0;
+    prevP1 = 0.0;
+    prevP2 = 0.5;
+    tapOffset1 = 0.0;
+    tapOffset2 = 0.0;
+    wetMix = 0.0F;
 }
 
-void AudioEngine::StereoPitchShifter::process(float* left, float* right, int numSamples, double pitchFactor) noexcept {
-    if (std::fabs(pitchFactor - 1.0) < 0.0015) {
+float AudioEngine::StereoPitchShifter::readCubic(const std::array<float, kRingSize>& ring, double delay) const noexcept {
+    const double rp = static_cast<double>(writePos) - delay;
+    const double fl = std::floor(rp);
+    const int i1 = static_cast<int>(fl) & kRingMask;
+    const int i0 = (i1 - 1) & kRingMask;
+    const int i2 = (i1 + 1) & kRingMask;
+    const int i3 = (i1 + 2) & kRingMask;
+    const float t = static_cast<float>(rp - fl);
+
+    const float y0 = ring[static_cast<std::size_t>(i0)];
+    const float y1 = ring[static_cast<std::size_t>(i1)];
+    const float y2 = ring[static_cast<std::size_t>(i2)];
+    const float y3 = ring[static_cast<std::size_t>(i3)];
+
+    // Catmull-Rom 4-point Cubic Hermite interpolation (flat HF response)
+    const float a0 = -0.5F * y0 + 1.5F * y1 - 1.5F * y2 + 0.5F * y3;
+    const float a1 = y0 - 2.5F * y1 + 2.0F * y2 - 0.5F * y3;
+    const float a2 = -0.5F * y0 + 0.5F * y2;
+    const float a3 = y1;
+    return ((a0 * t + a1) * t + a2) * t + a3;
+}
+
+double AudioEngine::StereoPitchShifter::findBestCorrelationOffset(double baseDelay, double refDelay) const noexcept {
+    double bestOffset = 0.0;
+    double bestScore = -1e30;
+    const int refBase = static_cast<int>(std::llround(static_cast<double>(writePos) - refDelay));
+
+    for (int delta = -kSearchRadius; delta <= kSearchRadius; delta += 4) {
+        const double candidateDelay = baseDelay + static_cast<double>(delta);
+        if (candidateDelay < 4.0 || candidateDelay > static_cast<double>(kRingSize - kCorrLength - 8)) {
+            continue;
+        }
+        const int candBase = static_cast<int>(std::llround(static_cast<double>(writePos) - candidateDelay));
+        double dot = 0.0;
+        double energy = 1e-9;
+        for (int k = 0; k < kCorrLength; ++k) {
+            const int rIdx = (refBase - k) & kRingMask;
+            const int cIdx = (candBase - k) & kRingMask;
+            const double refMono = 0.5 * (
+                static_cast<double>(ringL[static_cast<std::size_t>(rIdx)]) +
+                static_cast<double>(ringR[static_cast<std::size_t>(rIdx)])
+            );
+            const double candMono = 0.5 * (
+                static_cast<double>(ringL[static_cast<std::size_t>(cIdx)]) +
+                static_cast<double>(ringR[static_cast<std::size_t>(cIdx)])
+            );
+            dot += refMono * candMono;
+            energy += candMono * candMono;
+        }
+        const double score = dot / std::sqrt(energy);
+        if (score > bestScore) {
+            bestScore = score;
+            bestOffset = static_cast<double>(delta);
+        }
+    }
+    return bestOffset;
+}
+
+void AudioEngine::StereoPitchShifter::process(
+    float* left,
+    float* right,
+    int numSamples,
+    double pitchFactor,
+    bool enabled,
+    double sampleRate
+) noexcept {
+    const float targetWet = (enabled && std::fabs(pitchFactor - 1.0) >= 0.0015) ? 1.0F : 0.0F;
+    const float mixStep = 1.0F / std::max(1.0F, static_cast<float>(0.005 * std::max(8000.0, sampleRate)));
+
+    if (targetWet <= 0.0F && wetMix <= 0.0F) {
         for (int i = 0; i < numSamples; ++i) {
             ringL[static_cast<std::size_t>(writePos)] = left[i];
             ringR[static_cast<std::size_t>(writePos)] = right[i];
@@ -218,30 +295,58 @@ void AudioEngine::StereoPitchShifter::process(float* left, float* right, int num
         return;
     }
 
-    const double delayStep = (1.0 - pitchFactor) / static_cast<double>(kWindowSize);
-    auto readTap = [](const std::array<float, kRingSize>& ring, int wPos, double delay) noexcept -> float {
-        const double rp = static_cast<double>(wPos) - delay;
-        const double fl = std::floor(rp);
-        const int i0 = static_cast<int>(fl) & kRingMask;
-        const int i1 = (i0 + 1) & kRingMask;
-        const float frac = static_cast<float>(rp - fl);
-        return ring[static_cast<std::size_t>(i0)] +
-            frac * (ring[static_cast<std::size_t>(i1)] - ring[static_cast<std::size_t>(i0)]);
-    };
+    const double clampedPitch = std::clamp(pitchFactor, 0.45, 2.25);
+    const double delayStep = (1.0 - clampedPitch) / static_cast<double>(kWindowSize);
+    constexpr double kBaseMargin = static_cast<double>(kSearchRadius) + 8.0;
 
     for (int i = 0; i < numSamples; ++i) {
-        ringL[static_cast<std::size_t>(writePos)] = left[i];
-        ringR[static_cast<std::size_t>(writePos)] = right[i];
+        const float dryL = left[i];
+        const float dryR = right[i];
+        ringL[static_cast<std::size_t>(writePos)] = dryL;
+        ringR[static_cast<std::size_t>(writePos)] = dryR;
 
         const double p1 = phase;
         const double p2 = p1 >= 0.5 ? (p1 - 0.5) : (p1 + 0.5);
+
+        // When a grain crosses zero-weight wrap point, phase-align it via WSOLA correlation
+        if (std::fabs(p1 - prevP1) > 0.5) {
+            const double d2Ref = p2 * static_cast<double>(kWindowSize) + kBaseMargin + tapOffset2;
+            const double d1Base = p1 * static_cast<double>(kWindowSize) + kBaseMargin;
+            tapOffset1 = findBestCorrelationOffset(d1Base, d2Ref);
+        }
+        if (std::fabs(p2 - prevP2) > 0.5) {
+            const double d1Ref = p1 * static_cast<double>(kWindowSize) + kBaseMargin + tapOffset1;
+            const double d2Base = p2 * static_cast<double>(kWindowSize) + kBaseMargin;
+            tapOffset2 = findBestCorrelationOffset(d2Base, d1Ref);
+        }
+        prevP1 = p1;
+        prevP2 = p2;
+
         const float w1 = static_cast<float>(0.5 - 0.5 * std::cos(2.0 * kPi64 * p1));
         const float w2 = static_cast<float>(0.5 - 0.5 * std::cos(2.0 * kPi64 * p2));
-        const double d1 = p1 * static_cast<double>(kWindowSize) + 2.0;
-        const double d2 = p2 * static_cast<double>(kWindowSize) + 2.0;
+        const double d1 = std::clamp(
+            p1 * static_cast<double>(kWindowSize) + kBaseMargin + tapOffset1,
+            4.0,
+            static_cast<double>(kRingSize - 8)
+        );
+        const double d2 = std::clamp(
+            p2 * static_cast<double>(kWindowSize) + kBaseMargin + tapOffset2,
+            4.0,
+            static_cast<double>(kRingSize - 8)
+        );
 
-        left[i] = readTap(ringL, writePos, d1) * w1 + readTap(ringL, writePos, d2) * w2;
-        right[i] = readTap(ringR, writePos, d1) * w1 + readTap(ringR, writePos, d2) * w2;
+        const float wetL = readCubic(ringL, d1) * w1 + readCubic(ringL, d2) * w2;
+        const float wetR = readCubic(ringR, d1) * w1 + readCubic(ringR, d2) * w2;
+
+        if (wetMix < targetWet) {
+            wetMix = std::min(targetWet, wetMix + mixStep);
+        } else if (wetMix > targetWet) {
+            wetMix = std::max(targetWet, wetMix - mixStep);
+        }
+
+        const float dryGain = 1.0F - wetMix;
+        left[i] = dryL * dryGain + wetL * wetMix;
+        right[i] = dryR * dryGain + wetR * wetMix;
 
         phase += delayStep;
         while (phase >= 1.0) phase -= 1.0;
@@ -427,86 +532,316 @@ void AudioEngine::configureHighShelf64(Biquad64& filter, double sampleRate, doub
     filter.bypass = false;
 }
 
-double AudioEngine::detectBpmFromReader(juce::AudioFormatReader& reader) {
+AudioEngine::BeatGridAnalysis AudioEngine::analyzeBeatGridFromReader(juce::AudioFormatReader& reader) {
+    BeatGridAnalysis result{};
     const double sr = reader.sampleRate;
     if (sr < 8000.0 || reader.lengthInSamples < static_cast<juce::int64>(sr * 4.0)) {
-        return 0.0;
+        return result;
     }
 
-    constexpr int kFrameSize = 1024;
-    const juce::int64 maxAnalyzeSamples = static_cast<juce::int64>(sr * 24.0);
+    constexpr int kHopSize = 128;
+    const juce::int64 maxAnalyzeSamples = static_cast<juce::int64>(sr * 36.0);
     const juce::int64 available = reader.lengthInSamples;
     const juce::int64 samplesToRead = std::min(available, maxAnalyzeSamples);
-    // Start slightly past any silent intro when track is > 45s
-    const juce::int64 startOffset = (available > static_cast<juce::int64>(sr * 45.0))
-        ? static_cast<juce::int64>(sr * 15.0)
+    // Start slightly inside long tracks to avoid silent intros, while keeping exact file timestamp
+    const juce::int64 startOffset = (available > static_cast<juce::int64>(sr * 60.0))
+        ? static_cast<juce::int64>(sr * 12.0)
         : 0;
-    const int numFrames = static_cast<int>(samplesToRead / kFrameSize);
-    if (numFrames < 120) {
-        return 0.0;
+    const int numFrames = static_cast<int>(samplesToRead / kHopSize);
+    if (numFrames < 600) {
+        return result;
     }
 
-    juce::AudioBuffer<float> chunk(1, kFrameSize);
-    std::vector<float> flux(static_cast<std::size_t>(numFrames), 0.0F);
-    float prevEnergy = 0.0F;
-    double meanFlux = 0.0;
+    juce::AudioBuffer<float> chunk(2, kHopSize);
+    std::vector<float> rawOnset(static_cast<std::size_t>(numFrames), 0.0F);
+    std::vector<float> onset(static_cast<std::size_t>(numFrames), 0.0F);
+
+    // 2nd-order 180 Hz low-pass filter to separate kick/sub-bass transients from mid/high percussion
+    const double lpCoeff = 1.0 - std::exp(-2.0 * kPi64 * 180.0 / sr);
+    double lp1 = 0.0;
+    double lp2 = 0.0;
+    float prevLowRms = 0.0F;
+    float prevHighRms = 0.0F;
 
     for (int f = 0; f < numFrames; ++f) {
-        if (!reader.read(&chunk, 0, kFrameSize, startOffset + static_cast<juce::int64>(f) * kFrameSize, true, false)) {
+        const bool ok = reader.read(
+            &chunk,
+            0,
+            kHopSize,
+            startOffset + static_cast<juce::int64>(f) * kHopSize,
+            true,
+            reader.numChannels > 1
+        );
+        if (!ok) {
             break;
         }
-        const auto* ptr = chunk.getReadPointer(0);
-        float energy = 0.0F;
-        for (int s = 0; s < kFrameSize; ++s) {
-            energy += ptr[s] * ptr[s];
+        const auto* ch0 = chunk.getReadPointer(0);
+        const auto* ch1 = reader.numChannels > 1 ? chunk.getReadPointer(1) : ch0;
+
+        double lowEnergy = 0.0;
+        double highEnergy = 0.0;
+        for (int s = 0; s < kHopSize; ++s) {
+            const double mono = 0.5 * (static_cast<double>(ch0[s]) + static_cast<double>(ch1[s]));
+            lp1 += lpCoeff * (mono - lp1);
+            lp2 += lpCoeff * (lp1 - lp2);
+            const double hi = mono - lp2;
+            lowEnergy += lp2 * lp2;
+            highEnergy += hi * hi;
         }
-        const float rms = std::sqrt(energy / static_cast<float>(kFrameSize));
-        const float diff = std::max(0.0F, rms - prevEnergy);
-        prevEnergy = rms;
-        flux[static_cast<std::size_t>(f)] = diff;
-        meanFlux += static_cast<double>(diff);
+
+        const float lowRms = static_cast<float>(std::sqrt(lowEnergy / static_cast<double>(kHopSize)));
+        const float highRms = static_cast<float>(std::sqrt(highEnergy / static_cast<double>(kHopSize)));
+        const float lowFlux = std::max(0.0F, lowRms - prevLowRms);
+        const float highFlux = std::max(0.0F, highRms - prevHighRms);
+        prevLowRms = lowRms;
+        prevHighRms = highRms;
+        rawOnset[static_cast<std::size_t>(f)] = 0.72F * lowFlux + 0.28F * highFlux;
     }
 
-    meanFlux /= static_cast<double>(numFrames);
-    if (meanFlux < 1e-5) {
-        return 0.0;
-    }
-    for (float& v : flux) {
-        v = std::max(0.0F, v - static_cast<float>(meanFlux));
+    // Local adaptive moving-average threshold (isolates sharp rhythmic transients from pads/vocals)
+    constexpr int kLocalHalfWin = 28;
+    double totalOnset = 0.0;
+    double zeroLagAc = 0.0;
+    float maxOnset = 0.0F;
+    for (int f = 0; f < numFrames; ++f) {
+        const int lo = std::max(0, f - kLocalHalfWin);
+        const int hi = std::min(numFrames - 1, f + kLocalHalfWin);
+        double localMean = 0.0;
+        for (int k = lo; k <= hi; ++k) {
+            localMean += static_cast<double>(rawOnset[static_cast<std::size_t>(k)]);
+        }
+        localMean /= static_cast<double>(hi - lo + 1);
+        const float v = std::max(0.0F, rawOnset[static_cast<std::size_t>(f)] - static_cast<float>(localMean * 1.15));
+        onset[static_cast<std::size_t>(f)] = v;
+        maxOnset = std::max(maxOnset, v);
+        totalOnset += static_cast<double>(v);
+        zeroLagAc += static_cast<double>(v) * static_cast<double>(v);
     }
 
-    const double framesPerSec = sr / static_cast<double>(kFrameSize);
-    const int minLag = std::max(4, static_cast<int>(std::floor((60.0 / 180.0) * framesPerSec)));
-    const int maxLag = std::min(numFrames / 3, static_cast<int>(std::ceil((60.0 / 70.0) * framesPerSec)));
-    if (maxLag <= minLag) {
-        return 0.0;
+    const double meanOnset = totalOnset / static_cast<double>(numFrames);
+    zeroLagAc /= static_cast<double>(numFrames);
+    if (meanOnset < 1e-4 || zeroLagAc < 1e-10) {
+        return result;
     }
 
-    int bestLag = minLag;
-    double bestScore = 0.0;
-    for (int lag = minLag; lag <= maxLag; ++lag) {
+    const double framesPerSec = sr / static_cast<double>(kHopSize);
+    const int minLag = std::max(16, static_cast<int>(std::floor((60.0 / 200.0) * framesPerSec)));
+    const int maxLag = std::min(numFrames / 3, static_cast<int>(std::ceil((60.0 / 60.0) * framesPerSec)));
+    if (maxLag <= minLag + 2) {
+        return result;
+    }
+
+    const int maxAcLag = std::min(numFrames - 32, maxLag * 3 + 2);
+    std::vector<double> rawAc(static_cast<std::size_t>(maxAcLag + 1), 0.0);
+    double acSum = 0.0;
+    int acCount = 0;
+    for (int lag = minLag; lag <= maxAcLag; ++lag) {
         double corr = 0.0;
         const int limit = numFrames - lag;
         for (int i = 0; i < limit; ++i) {
-            corr += static_cast<double>(flux[static_cast<std::size_t>(i)]) *
-                static_cast<double>(flux[static_cast<std::size_t>(i + lag)]);
+            corr += static_cast<double>(onset[static_cast<std::size_t>(i)]) *
+                static_cast<double>(onset[static_cast<std::size_t>(i + lag)]);
         }
         corr /= static_cast<double>(limit);
-        // Gentle perceptual weighting toward 115-130 BPM club center
+        rawAc[static_cast<std::size_t>(lag)] = corr;
+        if (lag <= maxLag) {
+            acSum += corr;
+            ++acCount;
+        }
+    }
+
+    const double meanAc = acCount > 0 ? (acSum / static_cast<double>(acCount)) : 0.0;
+    int bestLag = minLag;
+    double bestScore = 0.0;
+    for (int lag = minLag; lag <= maxLag; ++lag) {
+        double comb = rawAc[static_cast<std::size_t>(lag)];
+        if (lag * 2 <= maxAcLag) comb += 0.50 * rawAc[static_cast<std::size_t>(lag * 2)];
+        if (lag * 3 <= maxAcLag) comb += 0.25 * rawAc[static_cast<std::size_t>(lag * 3)];
+
         const double candidateBpm = (60.0 * framesPerSec) / static_cast<double>(lag);
-        const double weight = 1.0 + 0.12 * std::exp(-std::pow((candidateBpm - 122.0) / 38.0, 2.0));
-        const double score = corr * weight;
+        const double weight = 1.0 + 0.06 * std::exp(-std::pow((candidateBpm - 116.0) / 48.0, 2.0));
+        const double score = comb * weight;
         if (score > bestScore) {
             bestScore = score;
             bestLag = lag;
         }
     }
 
-    if (bestScore <= 1e-9) {
+    if (bestScore <= 1e-10) {
+        return result;
+    }
+
+    // Octave disambiguation (resolves 2&4 snare pattern & half-integer frame splits like 120 BPM @ 187.5 frames):
+    // Compare 3-frame peak energy around halfLag (2x BPM) vs bestLag; true 120/140 BPM has >= 55% energy at halfLag,
+    // while true 60/70 BPM has < 10% energy halfway between beats.
+    const int halfLag = static_cast<int>(std::llround(static_cast<double>(bestLag) * 0.5));
+    if (halfLag >= minLag + 2 && halfLag < bestLag) {
+        auto peakEnergy3 = [&](int center) noexcept -> double {
+            double s = rawAc[static_cast<std::size_t>(center)];
+            if (center - 1 >= minLag) s += rawAc[static_cast<std::size_t>(center - 1)];
+            if (center + 1 <= maxAcLag) s += rawAc[static_cast<std::size_t>(center + 1)];
+            return s;
+        };
+        int bestHalf = halfLag;
+        double peakHalfEnergy = 0.0;
+        for (int dl = -2; dl <= 2; ++dl) {
+            const int cand = halfLag + dl;
+            if (cand >= minLag + 1 && cand <= maxLag - 1) {
+                const double e = peakEnergy3(cand);
+                if (e > peakHalfEnergy) {
+                    peakHalfEnergy = e;
+                    bestHalf = cand;
+                }
+            }
+        }
+        if (peakHalfEnergy >= 0.55 * peakEnergy3(bestLag)) {
+            bestLag = bestHalf;
+        }
+    }
+
+    // Parabolic sub-frame interpolation for < 0.05 BPM precision
+    double refinedLag = static_cast<double>(bestLag);
+    if (bestLag > minLag && bestLag < maxLag) {
+        const double y0 = rawAc[static_cast<std::size_t>(bestLag - 1)];
+        const double y1 = rawAc[static_cast<std::size_t>(bestLag)];
+        const double y2 = rawAc[static_cast<std::size_t>(bestLag + 1)];
+        const double denom = y0 - 2.0 * y1 + y2;
+        if (std::fabs(denom) > 1e-12) {
+            const double delta = std::clamp(0.5 * (y0 - y2) / denom, -0.5, 0.5);
+            refinedLag += delta;
+        }
+    }
+
+    const double rawBpm = (60.0 * framesPerSec) / refinedLag;
+    const double cleanBpm = std::round(std::clamp(rawBpm, 60.0, 200.0) * 100.0) / 100.0;
+    const double beatPeriodSec = 60.0 / cleanBpm;
+
+    // Circular 64-bin phase histogram to estimate exact firstBeatSeconds (modulo beatPeriodSec)
+    constexpr int kPhaseBins = 64;
+    std::array<double, kPhaseBins> phaseHist{};
+    const double startOffsetSec = static_cast<double>(startOffset) / sr;
+    for (int f = 0; f < numFrames; ++f) {
+        const double w = static_cast<double>(onset[static_cast<std::size_t>(f)]);
+        if (w <= 0.0) continue;
+        // Onset flux peaks ~0.5 hop after the leading edge of a transient
+        const double tSec = std::max(0.0, startOffsetSec + ((static_cast<double>(f) - 0.5) * static_cast<double>(kHopSize)) / sr);
+        const double phaseFrac = std::fmod(tSec, beatPeriodSec) / beatPeriodSec;
+        const double binPos = phaseFrac * static_cast<double>(kPhaseBins);
+        const int b0 = static_cast<int>(std::floor(binPos)) % kPhaseBins;
+        const int b1 = (b0 + 1) % kPhaseBins;
+        const double frac = binPos - std::floor(binPos);
+        phaseHist[static_cast<std::size_t>(b0)] += w * (1.0 - frac);
+        phaseHist[static_cast<std::size_t>(b1)] += w * frac;
+    }
+
+    std::array<double, kPhaseBins> smoothHist{};
+    double histMean = 0.0;
+    int bestBin = 0;
+    double bestBinVal = -1.0;
+    for (int b = 0; b < kPhaseBins; ++b) {
+        const int prev = (b - 1 + kPhaseBins) % kPhaseBins;
+        const int next = (b + 1) % kPhaseBins;
+        const double v = 0.25 * phaseHist[static_cast<std::size_t>(prev)] +
+            0.50 * phaseHist[static_cast<std::size_t>(b)] +
+            0.25 * phaseHist[static_cast<std::size_t>(next)];
+        smoothHist[static_cast<std::size_t>(b)] = v;
+        histMean += v;
+        if (v > bestBinVal) {
+            bestBinVal = v;
+            bestBin = b;
+        }
+    }
+    histMean /= static_cast<double>(kPhaseBins);
+
+    double refinedBin = static_cast<double>(bestBin);
+    {
+        const double y0 = smoothHist[static_cast<std::size_t>((bestBin - 1 + kPhaseBins) % kPhaseBins)];
+        const double y1 = smoothHist[static_cast<std::size_t>(bestBin)];
+        const double y2 = smoothHist[static_cast<std::size_t>((bestBin + 1) % kPhaseBins)];
+        const double denom = y0 - 2.0 * y1 + y2;
+        if (std::fabs(denom) > 1e-12) {
+            refinedBin += std::clamp(0.5 * (y0 - y2) / denom, -0.5, 0.5);
+        }
+    }
+    while (refinedBin < 0.0) refinedBin += static_cast<double>(kPhaseBins);
+    while (refinedBin >= static_cast<double>(kPhaseBins)) refinedBin -= static_cast<double>(kPhaseBins);
+
+    double firstBeatSec = (refinedBin / static_cast<double>(kPhaseBins)) * beatPeriodSec;
+    if (firstBeatSec >= beatPeriodSec - 1e-4) {
+        firstBeatSec = 0.0;
+    }
+
+    // Confidence requires BOTH periodic autocorrelation vs zero-lag energy AND genuine drum transient amplitude
+    const double normAc = zeroLagAc > 1e-12 ? (rawAc[static_cast<std::size_t>(bestLag)] / zeroLagAc) : 0.0;
+    const double acProminence = meanAc > 1e-12 ? (rawAc[static_cast<std::size_t>(bestLag)] / meanAc) : 0.0;
+    const double phaseConc = histMean > 1e-12 ? (bestBinVal / histMean) : 0.0;
+    const double transientPresence = std::clamp((static_cast<double>(maxOnset) - 0.025) / 0.080, 0.0, 1.0);
+    const double confNormAc = std::clamp((normAc - 0.12) / 0.35, 0.0, 1.0);
+    const double confProm = std::clamp((acProminence - 1.3) / 3.5, 0.0, 1.0);
+    const double confPhase = std::clamp((phaseConc - 1.5) / 4.5, 0.0, 1.0);
+    const double confidence = std::clamp(transientPresence * (0.45 * confNormAc + 0.30 * confProm + 0.25 * confPhase), 0.0, 1.0);
+
+    result.bpm = cleanBpm;
+    result.firstBeatSeconds = firstBeatSec;
+    result.confidence = confidence;
+    return result;
+}
+
+double AudioEngine::computeSyncMultiplier(double slaveBpm, double masterEffBpm, bool allowHalfDouble) noexcept {
+    if (slaveBpm <= 20.0 || masterEffBpm <= 20.0) {
+        return 1.0;
+    }
+    const double directRatio = masterEffBpm / slaveBpm;
+    if (!allowHalfDouble) {
+        return 1.0;
+    }
+    // Only engage Half-Time (0.5x) or Double-Time (2.0x) when direct ratio is outside
+    // normal DJ stretch range (> 1.45 or < 0.62) AND octave-folded ratio is decisively closer to 1.0.
+    // This guarantees 90->120 (+33.3%), 120->90 (-25%), 100->128 (+28%), 128->100 (-21.9%)
+    // ALWAYS sync directly 1:1 while 70->140 (1:2) and 140->70 (2:1) lock cleanly at ratio 1.0!
+    if (directRatio > 1.45 || directRatio < 0.62) {
+        const double halfRatio = (masterEffBpm * 0.5) / slaveBpm;
+        const double doubleRatio = (masterEffBpm * 2.0) / slaveBpm;
+        const double directDist = std::fabs(directRatio - 1.0);
+        const double halfDist = std::fabs(halfRatio - 1.0);
+        const double doubleDist = std::fabs(doubleRatio - 1.0);
+        if (halfDist <= doubleDist && halfDist + 0.15 < directDist) {
+            return 0.5;
+        }
+        if (doubleDist < halfDist && doubleDist + 0.15 < directDist) {
+            return 2.0;
+        }
+    }
+    return 1.0;
+}
+
+double AudioEngine::wrapPhaseHalf(double diff) noexcept {
+    double w = std::fmod(diff, 1.0);
+    if (w > 0.5) w -= 1.0;
+    if (w < -0.5) w += 1.0;
+    return w;
+}
+
+double AudioEngine::computeDeckPhaseAt(const DeckChannel& deck, double posSeconds) noexcept {
+    const double bpm = deck.activeBpm.load(std::memory_order_acquire);
+    if (bpm <= 20.0 || !std::isfinite(posSeconds)) {
         return 0.0;
     }
-    const double rawBpm = (60.0 * framesPerSec) / static_cast<double>(bestLag);
-    return std::round(std::clamp(rawBpm, 70.0, 180.0) * 10.0) / 10.0;
+    const double period = 60.0 / bpm;
+    const double firstBeat = deck.firstBeatSeconds.load(std::memory_order_acquire);
+    const double beatPos = (posSeconds - firstBeat) / period;
+    double frac = beatPos - std::floor(beatPos);
+    if (frac < 0.0) frac += 1.0;
+    if (frac >= 1.0) frac = 0.0;
+    return frac;
+}
+
+double AudioEngine::computeDeckBaseSpeedRatio(const DeckChannel& deck) const noexcept {
+    const float minR = syncMinRatio.load(std::memory_order_relaxed);
+    const float maxR = syncMaxRatio.load(std::memory_order_relaxed);
+    const bool pitchOn = deck.pitchEnabled.load(std::memory_order_relaxed);
+    const float pitchPct = pitchOn ? deck.pitchPercent.load(std::memory_order_relaxed) : 0.0F;
+    return std::clamp(1.0 + static_cast<double>(pitchPct) * 0.01, static_cast<double>(minR), static_cast<double>(maxR));
 }
 
 void AudioEngine::initialise() {
@@ -594,7 +929,7 @@ std::string AudioEngine::loadDeck(int deckIndex, const std::string& filePath) {
         return "Format audio non pris en charge ou fichier illisible.";
     }
 
-    const double detectedBpm = detectBpmFromReader(*reader);
+    const BeatGridAnalysis grid = analyzeBeatGridFromReader(*reader);
     const auto sourceRate = reader->sampleRate;
     auto newReaderSource = std::make_unique<juce::AudioFormatReaderSource>(reader.release(), true);
     auto& deck = deckFor(deckIndex);
@@ -611,40 +946,66 @@ std::string AudioEngine::loadDeck(int deckIndex, const std::string& filePath) {
     deck.loopActive.store(false, std::memory_order_release);
     deck.loopInSeconds.store(0.0, std::memory_order_release);
     deck.loopOutSeconds.store(0.0, std::memory_order_release);
-    deck.detectedBpm.store(detectedBpm, std::memory_order_release);
+    deck.detectedBpm.store(grid.bpm, std::memory_order_release);
+    deck.activeBpm.store(grid.bpm, std::memory_order_release);
+    deck.firstBeatSeconds.store(grid.firstBeatSeconds, std::memory_order_release);
+    deck.bpmConfidence.store(grid.confidence, std::memory_order_release);
+    deck.syncLocked.store(false, std::memory_order_release);
+    deck.syncMultiplier.store(1.0, std::memory_order_release);
+    deck.beatPhase.store(0.0, std::memory_order_release);
+    deck.phaseErrorBeats.store(0.0, std::memory_order_release);
+    deck.phaseErrorMs.store(0.0, std::memory_order_release);
+    deck.smoothedPllCorrection = 0.0;
+    deck.effectiveSpeedRatio.store(computeDeckBaseSpeedRatio(deck), std::memory_order_release);
     deck.filterResetNeeded.store(true, std::memory_order_release);
     deck.level.store(0.0F, std::memory_order_relaxed);
     deck.preEqPeak.store(0.0F, std::memory_order_relaxed);
     deck.preFaderPeak.store(0.0F, std::memory_order_relaxed);
     deck.loaded.store(true, std::memory_order_release);
 
+    // Auto-assign first loaded deck as Master if no Master exists yet
+    int expectedMaster = -1;
+    masterDeckIndex.compare_exchange_strong(expectedMaster, deckIndex, std::memory_order_acq_rel);
+
     __android_log_print(
         ANDROID_LOG_INFO,
         "BPMDSK-Audio",
-        "Deck %c loaded: %.0f Hz, detected BPM=%.1f.",
+        "Deck %c loaded: %.0f Hz, BPM=%.2f, firstBeat=%.3fs, conf=%.2f.",
         deckIndex == 0 ? 'A' : 'B',
         sourceRate,
-        detectedBpm
+        grid.bpm,
+        grid.firstBeatSeconds,
+        grid.confidence
     );
 
     return {};
 }
 
 // -----------------------------------------------------------------------------
-// Real Pitch / Pitch Bend / Master Tempo / Detected BPM
+// Real Pitch / Pitch Bend / Master Tempo / Beatgrid / Pro BPM+Beat SYNC
 // -----------------------------------------------------------------------------
 
 void AudioEngine::setDeckPitchEnabled(int deckIndex, bool enabled) noexcept {
     if (deckIndex != 0 && deckIndex != 1) return;
-    deckFor(deckIndex).pitchEnabled.store(enabled, std::memory_order_relaxed);
+    auto& deck = deckFor(deckIndex);
+    deck.pitchEnabled.store(enabled, std::memory_order_relaxed);
+    if (!enabled) {
+        deck.syncLocked.store(false, std::memory_order_release);
+    }
+    deck.effectiveSpeedRatio.store(computeDeckBaseSpeedRatio(deck), std::memory_order_release);
 }
 
 void AudioEngine::setDeckPitchPercent(int deckIndex, float percent) noexcept {
     if (deckIndex != 0 && deckIndex != 1) return;
-    deckFor(deckIndex).pitchPercent.store(
-        std::clamp(percent, kMinPitchPercent, kMaxPitchPercent),
-        std::memory_order_relaxed
-    );
+    auto& deck = deckFor(deckIndex);
+    const float clamped = std::clamp(percent, kMinPitchPercent, kMaxPitchPercent);
+    deck.pitchPercent.store(clamped, std::memory_order_relaxed);
+    // Manual pitch move on a Slave releases SYNC lock so the DJ regains full control
+    if (deck.syncLocked.load(std::memory_order_acquire)) {
+        deck.syncLocked.store(false, std::memory_order_release);
+        deck.smoothedPllCorrection = 0.0;
+    }
+    deck.effectiveSpeedRatio.store(computeDeckBaseSpeedRatio(deck), std::memory_order_release);
 }
 
 void AudioEngine::setDeckPitchBendPercent(int deckIndex, float bendPercent) noexcept {
@@ -659,14 +1020,241 @@ void AudioEngine::setDeckMasterTempoEnabled(int deckIndex, bool enabled) noexcep
     if (deckIndex != 0 && deckIndex != 1) return;
     auto& deck = deckFor(deckIndex);
     deck.masterTempoEnabled.store(enabled, std::memory_order_relaxed);
-    if (!enabled) {
-        deck.filterResetNeeded.store(true, std::memory_order_release);
+    // Click-free dry/wet crossfade in StereoPitchShifter — never reset EQ biquads!
+}
+
+void AudioEngine::setDeckBpmOverride(int deckIndex, double bpm) noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return;
+    if (!std::isfinite(bpm) || bpm < 40.0 || bpm > 250.0) return;
+    auto& deck = deckFor(deckIndex);
+    deck.activeBpm.store(bpm, std::memory_order_release);
+    // If PCM detection had low confidence, trust explicit metadata BPM as moderately confident for tempo sync
+    if (deck.bpmConfidence.load(std::memory_order_acquire) < 0.25) {
+        deck.bpmConfidence.store(0.50, std::memory_order_release);
     }
 }
 
 double AudioEngine::getDeckDetectedBpm(int deckIndex) const noexcept {
     if (deckIndex != 0 && deckIndex != 1) return 0.0;
-    return deckFor(deckIndex).detectedBpm.load(std::memory_order_acquire);
+    return deckFor(deckIndex).activeBpm.load(std::memory_order_acquire);
+}
+
+double AudioEngine::getDeckEffectiveBpm(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 0.0;
+    const auto& deck = deckFor(deckIndex);
+    const double baseBpm = deck.activeBpm.load(std::memory_order_acquire);
+    if (baseBpm <= 20.0) return 0.0;
+    const double ratio = deck.effectiveSpeedRatio.load(std::memory_order_acquire);
+    return baseBpm * (ratio > 0.1 ? ratio : computeDeckBaseSpeedRatio(deck));
+}
+
+double AudioEngine::getDeckEffectiveSpeedRatio(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 1.0;
+    return deckFor(deckIndex).effectiveSpeedRatio.load(std::memory_order_acquire);
+}
+
+double AudioEngine::getDeckFirstBeatSeconds(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 0.0;
+    return deckFor(deckIndex).firstBeatSeconds.load(std::memory_order_acquire);
+}
+
+double AudioEngine::getDeckBpmConfidence(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 0.0;
+    return deckFor(deckIndex).bpmConfidence.load(std::memory_order_acquire);
+}
+
+double AudioEngine::getDeckBeatPhase(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 0.0;
+    return deckFor(deckIndex).beatPhase.load(std::memory_order_relaxed);
+}
+
+double AudioEngine::getDeckPhaseErrorBeats(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 0.0;
+    return deckFor(deckIndex).phaseErrorBeats.load(std::memory_order_relaxed);
+}
+
+double AudioEngine::getDeckPhaseErrorMs(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 0.0;
+    return deckFor(deckIndex).phaseErrorMs.load(std::memory_order_relaxed);
+}
+
+void AudioEngine::setMasterDeck(int deckIndex) noexcept {
+    if (deckIndex != 0 && deckIndex != 1) {
+        masterDeckIndex.store(-1, std::memory_order_release);
+        return;
+    }
+    auto& newMaster = deckFor(deckIndex);
+    // CRITICAL RULE: Never modify the Master deck's pitch or speed!
+    newMaster.syncLocked.store(false, std::memory_order_release);
+    newMaster.syncMultiplier.store(1.0, std::memory_order_release);
+    newMaster.phaseErrorBeats.store(0.0, std::memory_order_relaxed);
+    newMaster.phaseErrorMs.store(0.0, std::memory_order_relaxed);
+    newMaster.smoothedPllCorrection = 0.0;
+    masterDeckIndex.store(deckIndex, std::memory_order_release);
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        "BPMDSK-Audio",
+        "MASTER deck switched to Deck %c (effBPM=%.2f, pitch=%.2f%% untouched).",
+        deckIndex == 0 ? 'A' : 'B',
+        getDeckEffectiveBpm(deckIndex),
+        newMaster.pitchPercent.load(std::memory_order_relaxed)
+    );
+}
+
+int AudioEngine::getMasterDeck() const noexcept {
+    return masterDeckIndex.load(std::memory_order_acquire);
+}
+
+void AudioEngine::setSyncSafetyLimits(float minRatio, float maxRatio) noexcept {
+    const float safeMin = std::clamp(minRatio, 0.50F, 0.95F);
+    const float safeMax = std::clamp(maxRatio, 1.05F, 2.00F);
+    syncMinRatio.store(safeMin, std::memory_order_release);
+    syncMaxRatio.store(safeMax, std::memory_order_release);
+}
+
+void AudioEngine::alignSlavePhaseNow(int slaveDeckIndex, int masterIdx, double multiplier) noexcept {
+    auto& slave = deckFor(slaveDeckIndex);
+    const auto& master = deckFor(masterIdx);
+    const double slaveBpm = slave.activeBpm.load(std::memory_order_acquire);
+    const double masterBpm = master.activeBpm.load(std::memory_order_acquire);
+    if (slaveBpm <= 20.0 || masterBpm <= 20.0) return;
+
+    const double slaveConf = slave.bpmConfidence.load(std::memory_order_acquire);
+    const double masterConf = master.bpmConfidence.load(std::memory_order_acquire);
+    if (slaveConf < kMinBeatSyncConfidence || masterConf < kMinBeatSyncConfidence) {
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            "BPMDSK-Audio",
+            "BeatSync seek skipped (ambiguous BPM conf: master=%.2f, slave=%.2f); tempo-only sync active.",
+            masterConf,
+            slaveConf
+        );
+        return;
+    }
+
+    const double masterPos = master.transport.getCurrentPosition();
+    const double masterPeriod = 60.0 / masterBpm;
+    const double masterFirst = master.firstBeatSeconds.load(std::memory_order_acquire);
+    const double masterBeatPos = (masterPos - masterFirst) / masterPeriod;
+
+    const double slavePos = slave.transport.getCurrentPosition();
+    const double slaveDuration = std::max(0.0, slave.transport.getLengthInSeconds());
+    const double slavePeriod = 60.0 / slaveBpm;
+    const double slaveFirst = slave.firstBeatSeconds.load(std::memory_order_acquire);
+    const double slaveBeatPos = (slavePos - slaveFirst) / slavePeriod;
+
+    const double targetSlavePhase = (multiplier * masterBeatPos) - std::floor(multiplier * masterBeatPos);
+    const double actualSlavePhase = slaveBeatPos - std::floor(slaveBeatPos);
+    const double errSlaveBeats = wrapPhaseHalf(actualSlavePhase - targetSlavePhase);
+
+    if (std::fabs(errSlaveBeats) > 0.012 && slaveDuration > 0.25) {
+        double alignedPos = slavePos - errSlaveBeats * slavePeriod;
+        if (alignedPos < 0.0) {
+            alignedPos += slavePeriod;
+        }
+        alignedPos = clampCuePosition(alignedPos, slaveDuration);
+        slave.transport.setPosition(alignedPos);
+        slave.loopDeclickGain = 0.0F; // 3 ms click-free crossfade ramp
+        slave.phaseErrorBeats.store(0.0, std::memory_order_relaxed);
+        slave.phaseErrorMs.store(0.0, std::memory_order_relaxed);
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            "BPMDSK-Audio",
+            "BeatSync aligned Deck %c: err=%.3f beats, pos %.3fs -> %.3fs (mult=%.1f).",
+            slaveDeckIndex == 0 ? 'A' : 'B',
+            errSlaveBeats,
+            slavePos,
+            alignedPos,
+            multiplier
+        );
+    }
+}
+
+bool AudioEngine::enableDeckSync(int slaveDeckIndex, bool beatAlign, bool allowHalfDouble) noexcept {
+    if (slaveDeckIndex != 0 && slaveDeckIndex != 1) return false;
+    const int otherIndex = 1 - slaveDeckIndex;
+    auto& slave = deckFor(slaveDeckIndex);
+    auto& master = deckFor(otherIndex);
+
+    const double slaveBpm = slave.activeBpm.load(std::memory_order_acquire);
+    const double masterBaseBpm = master.activeBpm.load(std::memory_order_acquire);
+    if (slaveBpm <= 20.0 || masterBaseBpm <= 20.0) {
+        return false;
+    }
+
+    // Designate other deck as Master WITHOUT modifying its pitch or speed
+    if (masterDeckIndex.load(std::memory_order_acquire) != otherIndex) {
+        master.syncLocked.store(false, std::memory_order_release);
+        master.syncMultiplier.store(1.0, std::memory_order_release);
+        masterDeckIndex.store(otherIndex, std::memory_order_release);
+    }
+
+    const double masterRatio = computeDeckBaseSpeedRatio(master);
+    const double masterEffBpm = masterBaseBpm * masterRatio;
+    syncAllowHalfDouble.store(allowHalfDouble, std::memory_order_release);
+
+    const double mult = computeSyncMultiplier(slaveBpm, masterEffBpm, allowHalfDouble);
+    const double minR = static_cast<double>(syncMinRatio.load(std::memory_order_acquire));
+    const double maxR = static_cast<double>(syncMaxRatio.load(std::memory_order_acquire));
+    const double targetRatio = std::clamp((masterEffBpm * mult) / slaveBpm, minR, maxR);
+    const float targetPitchPct = std::clamp(
+        static_cast<float>((targetRatio - 1.0) * 100.0),
+        kMinPitchPercent,
+        kMaxPitchPercent
+    );
+
+    slave.pitchEnabled.store(true, std::memory_order_release);
+    slave.pitchPercent.store(targetPitchPct, std::memory_order_release);
+    slave.syncMultiplier.store(mult, std::memory_order_release);
+    slave.effectiveSpeedRatio.store(targetRatio, std::memory_order_release);
+    slave.smoothedPllCorrection = 0.0;
+    slave.syncLocked.store(true, std::memory_order_release);
+
+    if (beatAlign) {
+        alignSlavePhaseNow(slaveDeckIndex, otherIndex, mult);
+    }
+
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        "BPMDSK-Audio",
+        "SYNC ON: Slave Deck %c (%.2f->%.2f BPM, ratio=%.4f, pitch=%+.2f%%, mult=%.1f) -> Master Deck %c (%.2f BPM).",
+        slaveDeckIndex == 0 ? 'A' : 'B',
+        slaveBpm,
+        slaveBpm * targetRatio,
+        targetRatio,
+        targetPitchPct,
+        mult,
+        otherIndex == 0 ? 'A' : 'B',
+        masterEffBpm
+    );
+    return true;
+}
+
+void AudioEngine::disableDeckSync(int deckIndex) noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return;
+    auto& deck = deckFor(deckIndex);
+    deck.syncLocked.store(false, std::memory_order_release);
+    deck.syncMultiplier.store(1.0, std::memory_order_release);
+    deck.smoothedPllCorrection = 0.0;
+    deck.phaseErrorBeats.store(0.0, std::memory_order_relaxed);
+    deck.phaseErrorMs.store(0.0, std::memory_order_relaxed);
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        "BPMDSK-Audio",
+        "SYNC OFF: Deck %c unlocked (holding pitch=%+.2f%%).",
+        deckIndex == 0 ? 'A' : 'B',
+        deck.pitchPercent.load(std::memory_order_relaxed)
+    );
+}
+
+bool AudioEngine::isDeckSyncLocked(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return false;
+    return deckFor(deckIndex).syncLocked.load(std::memory_order_acquire);
+}
+
+double AudioEngine::getDeckSyncMultiplier(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) return 1.0;
+    return deckFor(deckIndex).syncMultiplier.load(std::memory_order_acquire);
 }
 
 // -----------------------------------------------------------------------------
@@ -1142,6 +1730,24 @@ std::string AudioEngine::playDeck(int deckIndex) {
         deck.transport.setPosition(0.0);
     }
 
+    const int currentMaster = masterDeckIndex.load(std::memory_order_acquire);
+    const int otherIndex = 1 - deckIndex;
+    const auto& otherDeck = deckFor(otherIndex);
+    if (currentMaster < 0 || (!otherDeck.transport.isPlaying() && !deck.syncLocked.load(std::memory_order_acquire))) {
+        if (!deck.syncLocked.load(std::memory_order_acquire) && currentMaster != deckIndex && !otherDeck.transport.isPlaying()) {
+            masterDeckIndex.store(deckIndex, std::memory_order_release);
+        }
+    }
+
+    // If starting a SYNC-locked Slave while Master is already playing, align phase right on launch
+    if (deck.syncLocked.load(std::memory_order_acquire)) {
+        const int masterIdx = masterDeckIndex.load(std::memory_order_acquire);
+        if (masterIdx == otherIndex && otherDeck.transport.isPlaying()) {
+            const double mult = deck.syncMultiplier.load(std::memory_order_acquire);
+            alignSlavePhaseNow(deckIndex, masterIdx, mult);
+        }
+    }
+
     deck.transport.start();
     return {};
 }
@@ -1603,6 +2209,7 @@ void AudioEngine::updateDeckFilters(DeckChannel& deck, double sampleRate, bool f
 }
 
 void AudioEngine::processDeckChunk(
+    int deckIndex,
     DeckChannel& deck,
     int numSamples,
     double sampleRate,
@@ -1621,15 +2228,96 @@ void AudioEngine::processDeckChunk(
         }
     }
 
-    // Effective resampling speed ratio (Pitch + momentary Pitch Bend)
-    const bool pitchOn = deck.pitchEnabled.load(std::memory_order_relaxed);
-    const float pitchPct = pitchOn ? deck.pitchPercent.load(std::memory_order_relaxed) : 0.0F;
+    // Effective resampling speed ratio (Pro SYNC Master/Slave + continuous PLL + Pitch + Bend)
+    const double minR = static_cast<double>(syncMinRatio.load(std::memory_order_relaxed));
+    const double maxR = static_cast<double>(syncMaxRatio.load(std::memory_order_relaxed));
     const float bendPct = deck.pitchBendPercent.load(std::memory_order_relaxed);
+    const int currentMaster = masterDeckIndex.load(std::memory_order_acquire);
+    const bool isSlaveSynced = deck.syncLocked.load(std::memory_order_acquire) &&
+        currentMaster >= 0 && currentMaster != deckIndex;
+
+    double baseRatio = computeDeckBaseSpeedRatio(deck);
+    double pllCorrection = 0.0;
+
+    if (isSlaveSynced) {
+        const auto& master = deckFor(currentMaster);
+        const double masterBaseBpm = master.activeBpm.load(std::memory_order_acquire);
+        const double slaveBaseBpm = deck.activeBpm.load(std::memory_order_acquire);
+        if (masterBaseBpm > 20.0 && slaveBaseBpm > 20.0) {
+            const double masterSpeed = master.effectiveSpeedRatio.load(std::memory_order_acquire);
+            const double masterEffBpm = masterBaseBpm * (masterSpeed > 0.1 ? masterSpeed : 1.0);
+            const double mult = deck.syncMultiplier.load(std::memory_order_acquire);
+            baseRatio = std::clamp((masterEffBpm * mult) / slaveBaseBpm, minR, maxR);
+            const float livePitchPct = std::clamp(
+                static_cast<float>((baseRatio - 1.0) * 100.0),
+                kMinPitchPercent,
+                kMaxPitchPercent
+            );
+            deck.pitchPercent.store(livePitchPct, std::memory_order_relaxed);
+
+            // Real-time beat phase measurement & smooth PLL phase maintenance while both play
+            const double masterPos = master.transport.getCurrentPosition();
+            const double masterPeriod = 60.0 / masterBaseBpm;
+            const double masterFirst = master.firstBeatSeconds.load(std::memory_order_acquire);
+            const double masterBeatPos = (masterPos - masterFirst) / masterPeriod;
+
+            const double slavePos = deck.transport.getCurrentPosition();
+            const double slavePeriod = 60.0 / slaveBaseBpm;
+            const double slaveFirst = deck.firstBeatSeconds.load(std::memory_order_acquire);
+            const double slaveBeatPos = (slavePos - slaveFirst) / slavePeriod;
+
+            const double targetPhase = (mult * masterBeatPos) - std::floor(mult * masterBeatPos);
+            const double actualPhase = slaveBeatPos - std::floor(slaveBeatPos);
+            const double errBeats = wrapPhaseHalf(actualPhase - targetPhase);
+            const double slaveEffPeriodMs = (60000.0 / std::max(20.0, slaveBaseBpm * baseRatio));
+            deck.phaseErrorBeats.store(errBeats, std::memory_order_relaxed);
+            deck.phaseErrorMs.store(errBeats * slaveEffPeriodMs, std::memory_order_relaxed);
+
+            const bool confident =
+                deck.bpmConfidence.load(std::memory_order_relaxed) >= kMinBeatSyncConfidence &&
+                master.bpmConfidence.load(std::memory_order_relaxed) >= kMinBeatSyncConfidence;
+            if (confident && deck.transport.isPlaying() && master.transport.isPlaying()) {
+                double targetPll = 0.0;
+                if (std::fabs(errBeats) > kPllPhaseDeadbandBeats) {
+                    targetPll = std::clamp(-errBeats * kPllProportionalGain, -kPllMaxCorrectionRatio, kPllMaxCorrectionRatio);
+                }
+                deck.smoothedPllCorrection += 0.25 * (targetPll - deck.smoothedPllCorrection);
+                pllCorrection = deck.smoothedPllCorrection;
+            } else {
+                deck.smoothedPllCorrection *= 0.8;
+            }
+        }
+    } else {
+        deck.smoothedPllCorrection = 0.0;
+        // Even when not synced, report phase offset vs the Master deck if both have valid BPMs
+        if (currentMaster >= 0 && currentMaster != deckIndex) {
+            const auto& master = deckFor(currentMaster);
+            const double masterBaseBpm = master.activeBpm.load(std::memory_order_acquire);
+            const double slaveBaseBpm = deck.activeBpm.load(std::memory_order_acquire);
+            if (masterBaseBpm > 20.0 && slaveBaseBpm > 20.0) {
+                const double masterPhase = computeDeckPhaseAt(master, master.transport.getCurrentPosition());
+                const double slavePhase = computeDeckPhaseAt(deck, deck.transport.getCurrentPosition());
+                const double errBeats = wrapPhaseHalf(slavePhase - masterPhase);
+                const double effPeriodMs = 60000.0 / std::max(20.0, slaveBaseBpm * baseRatio);
+                deck.phaseErrorBeats.store(errBeats, std::memory_order_relaxed);
+                deck.phaseErrorMs.store(errBeats * effPeriodMs, std::memory_order_relaxed);
+            } else {
+                deck.phaseErrorBeats.store(0.0, std::memory_order_relaxed);
+                deck.phaseErrorMs.store(0.0, std::memory_order_relaxed);
+            }
+        } else {
+            deck.phaseErrorBeats.store(0.0, std::memory_order_relaxed);
+            deck.phaseErrorMs.store(0.0, std::memory_order_relaxed);
+        }
+    }
+
     const double speedRatio = std::clamp(
-        1.0 + static_cast<double>(pitchPct + bendPct) * 0.01,
-        0.84,
-        1.16
+        baseRatio * (1.0 + pllCorrection) + static_cast<double>(bendPct) * 0.01,
+        minR,
+        maxR
     );
+    deck.effectiveSpeedRatio.store(speedRatio, std::memory_order_release);
+    deck.beatPhase.store(computeDeckPhaseAt(deck, deck.transport.getCurrentPosition()), std::memory_order_relaxed);
     deck.resampler->setResamplingRatio(speedRatio);
 
     deck.buffer.clear(0, numSamples);
@@ -1654,12 +2342,9 @@ void AudioEngine::processDeckChunk(
     auto* preL = deck.preFaderBuffer.getWritePointer(0);
     auto* preR = deck.preFaderBuffer.getWritePointer(1);
 
-    // Real-time Master Tempo (Key-Lock): compensate pitch shift introduced by resampler
-    if (deck.masterTempoEnabled.load(std::memory_order_relaxed)) {
-        deck.pitchShifter.process(left, right, numSamples, 1.0 / speedRatio);
-    } else {
-        deck.pitchShifter.process(left, right, numSamples, 1.0);
-    }
+    // Real-time WSOLA Cubic Hermite Master Tempo (Key-Lock) with click-free 5 ms crossfade
+    const bool mtOn = deck.masterTempoEnabled.load(std::memory_order_relaxed);
+    deck.pitchShifter.process(left, right, numSamples, 1.0 / speedRatio, mtOn, sampleRate);
 
     const float targetInputGain = dbToLinear(deck.gainDb.load(std::memory_order_relaxed));
     const float targetVolume = deck.volume.load(std::memory_order_relaxed);
@@ -2007,8 +2692,14 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
         float chunkPreEqB = 0.0F;
         float chunkPostEqB = 0.0F;
         float chunkSamplePeak = 0.0F;
-        processDeckChunk(deckA, chunkSize, safeRate, alpha, chunkPeakA, chunkPreEqA, chunkPostEqA);
-        processDeckChunk(deckB, chunkSize, safeRate, alpha, chunkPeakB, chunkPreEqB, chunkPostEqB);
+        // Process Master deck first so Slave tracks the Master's exact current-block speed & phase
+        if (masterDeckIndex.load(std::memory_order_acquire) == 1) {
+            processDeckChunk(1, deckB, chunkSize, safeRate, alpha, chunkPeakB, chunkPreEqB, chunkPostEqB);
+            processDeckChunk(0, deckA, chunkSize, safeRate, alpha, chunkPeakA, chunkPreEqA, chunkPostEqA);
+        } else {
+            processDeckChunk(0, deckA, chunkSize, safeRate, alpha, chunkPeakA, chunkPreEqA, chunkPostEqA);
+            processDeckChunk(1, deckB, chunkSize, safeRate, alpha, chunkPeakB, chunkPreEqB, chunkPostEqB);
+        }
         deckABlockPeak = std::max(deckABlockPeak, chunkPeakA);
         deckBBlockPeak = std::max(deckBBlockPeak, chunkPeakB);
         deckAPreEqPeak = std::max(deckAPreEqPeak, chunkPreEqA);

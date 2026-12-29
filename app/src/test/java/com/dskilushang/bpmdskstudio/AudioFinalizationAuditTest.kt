@@ -484,4 +484,157 @@ class AudioFinalizationAuditTest {
         assertEquals(0f, TelemetryPolicy.clampPeak(Float.NaN), 1e-6f)
         assertEquals(8f, TelemetryPolicy.clampPeak(12.5f), 1e-6f)
     }
+
+    // -------------------------------------------------------------------------
+    // Pro SYNC (BPM Sync + Beat Sync + Half/Double-Time + Safety Limits) Suite
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun proSyncPlan_handlesAllSixMandatoryTempoTransitionsAndSafetyLimits() {
+        // 1. Mandatory 90 -> 120 BPM (+33.33% direct, NOT clamped at +16%)
+        val p90to120 = DjConsoleMath.computeProSyncPlan(90.0, 120.0)!!
+        assertEquals(DjConsoleMath.SyncTempoRelation.DIRECT, p90to120.relation)
+        assertEquals(120.0, p90to120.resultingDeckBpm, 1e-3)
+        assertEquals(33.3333f, p90to120.pitchPercent, 1e-2f)
+        assertFalse(p90to120.clampedBySafetyLimit)
+
+        // 2. Mandatory 120 -> 90 BPM (-25.0% direct)
+        val p120to90 = DjConsoleMath.computeProSyncPlan(120.0, 90.0)!!
+        assertEquals(DjConsoleMath.SyncTempoRelation.DIRECT, p120to90.relation)
+        assertEquals(90.0, p120to90.resultingDeckBpm, 1e-3)
+        assertEquals(-25.0f, p120to90.pitchPercent, 1e-2f)
+
+        // 3. Mandatory 100 -> 128 BPM (+28.0% direct)
+        val p100to128 = DjConsoleMath.computeProSyncPlan(100.0, 128.0)!!
+        assertEquals(DjConsoleMath.SyncTempoRelation.DIRECT, p100to128.relation)
+        assertEquals(128.0, p100to128.resultingDeckBpm, 1e-3)
+        assertEquals(28.0f, p100to128.pitchPercent, 1e-2f)
+
+        // 4. Mandatory 128 -> 100 BPM (-21.875% direct)
+        val p128to100 = DjConsoleMath.computeProSyncPlan(128.0, 100.0)!!
+        assertEquals(DjConsoleMath.SyncTempoRelation.DIRECT, p128to100.relation)
+        assertEquals(100.0, p128to100.resultingDeckBpm, 1e-3)
+        assertEquals(-21.875f, p128to100.pitchPercent, 1e-2f)
+
+        // 5. Mandatory 70 -> 140 BPM (Half-Time 1:2 musical lock AND WIDE direct 2.0x)
+        val p70to140Half = DjConsoleMath.computeProSyncPlan(70.0, 140.0, allowHalfDouble = true)!!
+        assertEquals(DjConsoleMath.SyncTempoRelation.HALF_TIME, p70to140Half.relation)
+        assertEquals(1.0, p70to140Half.targetRatio, 1e-5)
+        assertEquals(70.0, p70to140Half.resultingDeckBpm, 1e-3)
+
+        val p70to140Direct = DjConsoleMath.computeProSyncPlan(
+            slaveBaseBpm = 70.0,
+            masterEffectiveBpm = 140.0,
+            safetyLimit = DjConsoleMath.SyncSafetyLimit.WIDE_100,
+            allowHalfDouble = false
+        )!!
+        assertEquals(DjConsoleMath.SyncTempoRelation.DIRECT, p70to140Direct.relation)
+        assertEquals(140.0, p70to140Direct.resultingDeckBpm, 1e-3)
+
+        // 6. Mandatory 140 -> 70 BPM (Double-Time 2:1 musical lock AND WIDE direct 0.5x)
+        val p140to70Dbl = DjConsoleMath.computeProSyncPlan(140.0, 70.0, allowHalfDouble = true)!!
+        assertEquals(DjConsoleMath.SyncTempoRelation.DOUBLE_TIME, p140to70Dbl.relation)
+        assertEquals(1.0, p140to70Dbl.targetRatio, 1e-5)
+        assertEquals(140.0, p140to70Dbl.resultingDeckBpm, 1e-3)
+
+        val p140to70Direct = DjConsoleMath.computeProSyncPlan(
+            slaveBaseBpm = 140.0,
+            masterEffectiveBpm = 70.0,
+            safetyLimit = DjConsoleMath.SyncSafetyLimit.WIDE_100,
+            allowHalfDouble = false
+        )!!
+        assertEquals(70.0, p140to70Direct.resultingDeckBpm, 1e-3)
+
+        // Configurable safety limit STANDARD (±16%) must clamp 90->120 cleanly and report clamped=true
+        val clamped16 = DjConsoleMath.computeProSyncPlan(
+            slaveBaseBpm = 90.0,
+            masterEffectiveBpm = 120.0,
+            safetyLimit = DjConsoleMath.SyncSafetyLimit.STANDARD_16
+        )!!
+        assertTrue(clamped16.clampedBySafetyLimit)
+        assertEquals(16.0f, clamped16.pitchPercent, 1e-2f)
+        assertEquals(104.4, clamped16.resultingDeckBpm, 1e-2)
+    }
+
+    @Test
+    fun beatPhaseAlignment_computesExactOffsetAndZeroErrorAfterCompensation() {
+        // Master 120 BPM (firstBeat=0.10s) at 4.225s -> beatPos = 8.25 -> phase = 0.25
+        // Slave 90 BPM (firstBeat=0.20s) at 2.60s -> beatPos = 3.60 -> phase = 0.60
+        // err = wrapHalf(0.60 - 0.25) = +0.35 beats ahead
+        val errBefore = DjConsoleMath.computeSignedPhaseErrorBeats(
+            slavePosSec = 2.60,
+            slaveBaseBpm = 90.0,
+            slaveFirstBeatSec = 0.20,
+            masterPosSec = 4.225,
+            masterBaseBpm = 120.0,
+            masterFirstBeatSec = 0.10,
+            multiplier = 1.0
+        )
+        assertEquals(0.35, errBefore, 1e-4)
+
+        val alignedPos = DjConsoleMath.computeAlignedPositionSeconds(
+            slavePosSec = 2.60,
+            slaveDurationSec = 180.0,
+            slaveBaseBpm = 90.0,
+            errSlaveBeats = errBefore
+        )
+        val errAfter = DjConsoleMath.computeSignedPhaseErrorBeats(
+            slavePosSec = alignedPos,
+            slaveBaseBpm = 90.0,
+            slaveFirstBeatSec = 0.20,
+            masterPosSec = 4.225,
+            masterBaseBpm = 120.0,
+            masterFirstBeatSec = 0.10,
+            multiplier = 1.0
+        )
+        assertEquals(0.0, errAfter, 1e-5)
+
+        // Verify Half-Time 70 -> 140 (multiplier = 0.5) stays phase-locked over time
+        val errHalf = DjConsoleMath.computeSignedPhaseErrorBeats(
+            slavePosSec = 60.0 / 70.0 * 2.0, // beat 2 of 70 BPM
+            slaveBaseBpm = 70.0,
+            slaveFirstBeatSec = 0.0,
+            masterPosSec = 60.0 / 140.0 * 4.0, // beat 4 of 140 BPM
+            masterBaseBpm = 140.0,
+            masterFirstBeatSec = 0.0,
+            multiplier = 0.5
+        )
+        assertEquals(0.0, errHalf, 1e-5)
+
+        // Verify extended effectiveBpm supports > ±16% cleanly
+        assertEquals(120.0, DjConsoleMath.computeEffectiveBpm(90.0, true, 33.3333f)!!, 1e-2)
+        assertEquals("+33.3%", DjConsoleMath.formatPitchPercent(33.3333f, true))
+        assertEquals("-25.0%", DjConsoleMath.formatPitchPercent(-25.0f, true))
+        assertEquals("+12ms", DjConsoleMath.formatPhaseOffsetMs(12.2f))
+        assertEquals("-8ms", DjConsoleMath.formatPhaseOffsetMs(-7.9f))
+    }
+
+    @Test
+    fun syncTelemetryAndAmbiguousBpmFlag_isolateHighFrequencyPhaseAndProtectBadGrids() {
+        val telemetry = StudioTelemetryState()
+        telemetry.updateSyncTelemetry(
+            phaseA = 0.25f,
+            phaseB = 0.75f,
+            errBeatsA = Float.NaN,
+            errBeatsB = -0.12f,
+            errMsA = Float.POSITIVE_INFINITY,
+            errMsB = -60.5f
+        )
+        assertEquals(0.25f, telemetry.deckABeatPhase, 1e-5f)
+        assertEquals(0.75f, telemetry.deckBBeatPhase, 1e-5f)
+        assertEquals(0f, telemetry.deckAPhaseErrorBeats, 1e-5f)
+        assertEquals(-0.12f, telemetry.deckBPhaseErrorBeats, 1e-5f)
+        assertEquals(0f, telemetry.deckAPhaseErrorMs, 1e-5f)
+        assertEquals(-60.5f, telemetry.deckBPhaseErrorMs, 1e-5f)
+
+        val ambiguousDeck = DeckUiState(
+            loaded = true,
+            metadata = DeckTrackMetadata(title = "Ambient", bpm = 112.0),
+            bpmConfidence = 0.20
+        )
+        assertTrue(ambiguousDeck.isBpmAmbiguous())
+
+        val confidentDeck = ambiguousDeck.copy(bpmConfidence = 0.85)
+        assertFalse(confidentDeck.isBpmAmbiguous())
+    }
 }

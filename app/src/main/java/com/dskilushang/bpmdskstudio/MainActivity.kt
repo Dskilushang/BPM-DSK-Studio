@@ -295,6 +295,8 @@ private fun DeckStudioScreen(
 
     var deckA by remember { mutableStateOf(DeckUiState()) }
     var deckB by remember { mutableStateOf(DeckUiState()) }
+    var syncSafetyLimit by remember { mutableStateOf(DjConsoleMath.SyncSafetyLimit.EXTENDED_50) }
+    var masterDeckIndex by remember { mutableIntStateOf(-1) }
     var mixerState by remember { mutableStateOf(MixerConsoleState()) }
     val telemetry = remember { StudioTelemetryState() }
     val deckUserStopped = remember { booleanArrayOf(true, true) }
@@ -379,6 +381,10 @@ private fun DeckStudioScreen(
         AudioBridge.nativeSetDeckPflEnabled(0, state.deckAPfl)
         AudioBridge.nativeSetDeckPflEnabled(1, state.deckBPfl)
         AudioBridge.nativeSetSamplePflEnabled(state.samplePfl)
+        AudioBridge.nativeSetSyncSafetyLimits(syncSafetyLimit.minRatio, syncSafetyLimit.maxRatio)
+        if (masterDeckIndex in 0..1) {
+            AudioBridge.nativeSetMasterDeck(masterDeckIndex)
+        }
         AudioBridge.nativeSetDeckPitchEnabled(0, deckA.pitchEnabled)
         AudioBridge.nativeSetDeckPitchPercent(0, deckA.pitchPercent)
         AudioBridge.nativeSetDeckMasterTempoEnabled(0, deckA.masterTempo)
@@ -608,7 +614,7 @@ private fun DeckStudioScreen(
                 if (!ensureEngineReady()) error(status)
                 val cachedLibraryTrack = knownTrack
                     ?: librarySnapshot.library.firstOrNull { it.uri == sourceUri.toString() && it.metadataLoaded }
-                val (path, trackMetadata, duration, updatedSnapshot) = withContext(Dispatchers.IO) {
+                val loadResult = withContext(Dispatchers.IO) {
                     val (copiedPath, displayName) = copySelectedAudio(sourceUri, deckIndex)
                     val error = AudioBridge.nativeLoadDeck(deckIndex, copiedPath)
                     DiagnosticJournal.write(if (error.isBlank()) "INFO" else "ERROR", "nativeLoadDeck($deckIndex) : ${error.ifBlank { "OK" }}")
@@ -619,6 +625,8 @@ private fun DeckStudioScreen(
                     onDeckFileCommitted(deckIndex, copiedPath)
                     val len = AudioBridge.nativeGetDeckDurationSeconds(deckIndex).toFloat().coerceAtLeast(0f)
                     val nativeBpm = AudioBridge.nativeGetDeckDetectedBpm(deckIndex).takeIf { it in 40.0..250.0 }
+                    val nativeFirstBeat = AudioBridge.nativeGetDeckFirstBeatSeconds(deckIndex).coerceAtLeast(0.0)
+                    val nativeConf = AudioBridge.nativeGetDeckBpmConfidence(deckIndex).coerceIn(0.0, 1.0)
 
                     // Reuse already-extracted metadata whenever available to avoid redundant MediaMetadataRetriever I/O
                     val baseExtracted = if (cachedLibraryTrack != null && cachedLibraryTrack.metadataLoaded) {
@@ -637,6 +645,25 @@ private fun DeckStudioScreen(
                     } else {
                         baseExtracted
                     }
+                    // Keep C++ BeatGrid activeBpm in sync with verified ID3/library BPM when present
+                    if (extracted.bpm != null && (nativeBpm == null || kotlin.math.abs(extracted.bpm - nativeBpm) > 0.25)) {
+                        AudioBridge.nativeSetDeckBpmOverride(deckIndex, extracted.bpm)
+                    }
+                    val finalConf = AudioBridge.nativeGetDeckBpmConfidence(deckIndex).coerceIn(0.0, 1.0)
+                    val nativeMaster = AudioBridge.nativeGetMasterDeck()
+                    DiagnosticJournal.write(
+                        "INFO",
+                        String.format(
+                            java.util.Locale.US,
+                            "Deck %s BeatGrid : BPM=%.2f (native=%s) firstBeat=%.3fs conf=%.2f master=%s",
+                            if (deckIndex == 0) "A" else "B",
+                            extracted.bpm ?: 0.0,
+                            nativeBpm?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "--",
+                            nativeFirstBeat,
+                            finalConf,
+                            if (nativeMaster == 0) "A" else if (nativeMaster == 1) "B" else "--"
+                        )
+                    )
                     val snap = if (addToActivePlaylist) {
                         onTakePersistableRead(sourceUri)
                         libraryStore.addTrackToPlaylist(librarySnapshot.activePlaylistId, extracted)
@@ -650,9 +677,14 @@ private fun DeckStudioScreen(
                         fallbackTitle = knownTitle?.takeIf { it.isNotBlank() } ?: extracted.title.ifBlank { displayName },
                         fallbackDuration = len
                     )
-                    Quadruple(copiedPath, metadata, len, snap)
+                    Pair(Quadruple(copiedPath, metadata, len, snap), Triple(nativeFirstBeat, finalConf, nativeMaster))
                 }
+                val (path, trackMetadata, duration, updatedSnapshot) = loadResult.first
+                val (loadedFirstBeat, loadedBpmConf, loadedNativeMaster) = loadResult.second
                 librarySnapshot = updatedSnapshot
+                if (loadedNativeMaster in 0..1) {
+                    masterDeckIndex = loadedNativeMaster
+                }
                 val playlistTracks = updatedSnapshot.tracksForPlaylist(updatedSnapshot.activePlaylistId)
                 val resolvedTrackNumber = trackMetadata.uri?.let { uri ->
                     playlistTracks.indexOfFirst { it.uri == uri }.takeIf { it >= 0 }?.plus(1)
@@ -661,6 +693,7 @@ private fun DeckStudioScreen(
                 val previousDeck = if (deckIndex == 0) deckA else deckB
                 val nextGeneration = previousDeck.loadGenerationId + 1L
                 consumedEndGeneration[deckIndex] = -1L
+                val resolvedRole = if (masterDeckIndex == deckIndex) DeckSyncRole.MASTER else DeckSyncRole.NONE
                 updateDeckState(deckIndex) {
                     DeckUiState(
                         metadata = trackMetadata,
@@ -674,7 +707,12 @@ private fun DeckStudioScreen(
                         loadGenerationId = nextGeneration,
                         pitchEnabled = it.pitchEnabled,
                         pitchPercent = it.pitchPercent,
-                        masterTempo = it.masterTempo
+                        masterTempo = it.masterTempo,
+                        syncRole = resolvedRole,
+                        syncLocked = false,
+                        syncMultiplier = 1.0,
+                        firstBeatSeconds = loadedFirstBeat,
+                        bpmConfidence = loadedBpmConf
                     )
                 }
                 if (autoPlayOnLoaded) {
@@ -856,6 +894,67 @@ private fun DeckStudioScreen(
                 preEqPeakB = preEqB,
                 masterPreLimPeak = preLimMaster
             )
+            // Poll Beatgrid phase & Pro SYNC telemetry (isolated from structural recomposition)
+            val phaseA = AudioBridge.nativeGetDeckBeatPhase(0).toFloat()
+            val phaseB = AudioBridge.nativeGetDeckBeatPhase(1).toFloat()
+            val errBeatsA = AudioBridge.nativeGetDeckPhaseErrorBeats(0).toFloat()
+            val errBeatsB = AudioBridge.nativeGetDeckPhaseErrorBeats(1).toFloat()
+            val errMsA = AudioBridge.nativeGetDeckPhaseErrorMs(0).toFloat()
+            val errMsB = AudioBridge.nativeGetDeckPhaseErrorMs(1).toFloat()
+            telemetry.updateSyncTelemetry(
+                phaseA = phaseA,
+                phaseB = phaseB,
+                errBeatsA = errBeatsA,
+                errBeatsB = errBeatsB,
+                errMsA = errMsA,
+                errMsB = errMsB
+            )
+            val nativeMaster = AudioBridge.nativeGetMasterDeck()
+            if (nativeMaster != masterDeckIndex) {
+                masterDeckIndex = nativeMaster
+            }
+            val syncLockedA = AudioBridge.nativeIsDeckSyncLocked(0)
+            val syncLockedB = AudioBridge.nativeIsDeckSyncLocked(1)
+            val roleA = when {
+                nativeMaster == 0 -> DeckSyncRole.MASTER
+                syncLockedA -> DeckSyncRole.SLAVE
+                else -> DeckSyncRole.NONE
+            }
+            val roleB = when {
+                nativeMaster == 1 -> DeckSyncRole.MASTER
+                syncLockedB -> DeckSyncRole.SLAVE
+                else -> DeckSyncRole.NONE
+            }
+            val livePitchA = if (syncLockedA) {
+                ((AudioBridge.nativeGetDeckEffectiveSpeedRatio(0) - 1.0) * 100.0).toFloat()
+            } else {
+                deckA.pitchPercent
+            }
+            val livePitchB = if (syncLockedB) {
+                ((AudioBridge.nativeGetDeckEffectiveSpeedRatio(1) - 1.0) * 100.0).toFloat()
+            } else {
+                deckB.pitchPercent
+            }
+            if (deckA.syncRole != roleA || deckA.syncLocked != syncLockedA ||
+                (syncLockedA && kotlin.math.abs(deckA.pitchPercent - livePitchA) >= 0.08f)
+            ) {
+                deckA = deckA.copy(
+                    syncRole = roleA,
+                    syncLocked = syncLockedA,
+                    pitchPercent = livePitchA,
+                    syncMultiplier = if (syncLockedA) AudioBridge.nativeGetDeckSyncMultiplier(0) else 1.0
+                )
+            }
+            if (deckB.syncRole != roleB || deckB.syncLocked != syncLockedB ||
+                (syncLockedB && kotlin.math.abs(deckB.pitchPercent - livePitchB) >= 0.08f)
+            ) {
+                deckB = deckB.copy(
+                    syncRole = roleB,
+                    syncLocked = syncLockedB,
+                    pitchPercent = livePitchB,
+                    syncMultiplier = if (syncLockedB) AudioBridge.nativeGetDeckSyncMultiplier(1) else 1.0
+                )
+            }
             val anyEqActive = kotlin.math.abs(mixerState.deckAEq.gainDb) >= 0.3f ||
                 kotlin.math.abs(mixerState.deckAEq.lowDb) >= 0.3f ||
                 kotlin.math.abs(mixerState.deckAEq.midDb) >= 0.3f ||
@@ -1261,7 +1360,13 @@ private fun DeckStudioScreen(
     fun handleToggleDeckPitch(deckIndex: Int) {
         val current = if (deckIndex == 0) deckA else deckB
         val next = !current.pitchEnabled
-        updateDeckState(deckIndex) { it.copy(pitchEnabled = next) }
+        updateDeckState(deckIndex) {
+            it.copy(
+                pitchEnabled = next,
+                syncLocked = if (!next) false else it.syncLocked,
+                syncRole = if (!next && it.syncRole == DeckSyncRole.SLAVE) DeckSyncRole.NONE else it.syncRole
+            )
+        }
         if (engineReady) AudioBridge.nativeSetDeckPitchEnabled(deckIndex, next)
         val label = if (deckIndex == 0) "A" else "B"
         DiagnosticJournal.write("INFO", "Deck $label PITCH : ${if (next) "ON (${DjConsoleMath.formatPitchPercent(current.pitchPercent, true)})" else "OFF"}")
@@ -1269,11 +1374,18 @@ private fun DeckStudioScreen(
     }
 
     fun handleDeckPitchPercentChange(deckIndex: Int, percent: Float) {
-        val clamped = DjConsoleMath.clampPitchPercent(percent)
+        val clamped = DjConsoleMath.clampExtendedPitchPercent(percent, syncSafetyLimit)
         val autoEnable = kotlin.math.abs(clamped) >= 0.15f
         val current = if (deckIndex == 0) deckA else deckB
         val nextEnabled = if (autoEnable) true else current.pitchEnabled
-        updateDeckState(deckIndex) { it.copy(pitchEnabled = nextEnabled, pitchPercent = clamped) }
+        updateDeckState(deckIndex) {
+            it.copy(
+                pitchEnabled = nextEnabled,
+                pitchPercent = clamped,
+                syncLocked = false,
+                syncRole = if (it.syncRole == DeckSyncRole.SLAVE) DeckSyncRole.NONE else it.syncRole
+            )
+        }
         if (engineReady) {
             AudioBridge.nativeSetDeckPitchEnabled(deckIndex, nextEnabled)
             AudioBridge.nativeSetDeckPitchPercent(deckIndex, clamped)
@@ -1298,26 +1410,131 @@ private fun DeckStudioScreen(
         status = "Player $label · Master Tempo ${if (next) "ON (tonalité verrouillée)" else "OFF"}."
     }
 
+    fun handleSetMasterDeck(deckIndex: Int) {
+        val otherIndex = 1 - deckIndex
+        val targetDeck = if (deckIndex == 0) deckA else deckB
+        if (!targetDeck.loaded) return
+        if (engineReady) {
+            AudioBridge.nativeSetMasterDeck(deckIndex)
+        }
+        masterDeckIndex = deckIndex
+        // CRITICAL RULE: Master deck keeps its exact current pitch & BPM untouched
+        updateDeckState(deckIndex) {
+            it.copy(syncRole = DeckSyncRole.MASTER, syncLocked = false, syncMultiplier = 1.0)
+        }
+        updateDeckState(otherIndex) {
+            it.copy(syncRole = if (it.syncLocked) DeckSyncRole.SLAVE else DeckSyncRole.NONE)
+        }
+        val label = if (deckIndex == 0) "A" else "B"
+        val effTxt = targetDeck.effectiveBpm()?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "--"
+        DiagnosticJournal.write("INFO", "Deck $label défini comme MASTER (BPM réf=$effTxt · pitch inchangé).")
+        status = "Player $label · MASTER ($effTxt BPM)."
+    }
+
+    fun handleCycleSyncSafetyLimit() {
+        val next = syncSafetyLimit.next()
+        syncSafetyLimit = next
+        if (engineReady) {
+            AudioBridge.nativeSetSyncSafetyLimits(next.minRatio, next.maxRatio)
+            // Refresh any currently locked Slave deck against the new limit
+            if (deckA.syncLocked) {
+                AudioBridge.nativeEnableDeckSync(0, beatAlign = false, allowHalfDouble = true)
+            } else if (deckB.syncLocked) {
+                AudioBridge.nativeEnableDeckSync(1, beatAlign = false, allowHalfDouble = true)
+            }
+        }
+        DiagnosticJournal.write("INFO", "SYNC limite de sécurité : ${next.label} (${next.minRatio}x..${next.maxRatio}x).")
+        status = "Plage SYNC/Pitch : ${next.label} (${next.minRatio}x..${next.maxRatio}x)."
+    }
+
     fun handleSyncDeckBpm(deckIndex: Int) {
+        val otherIndex = 1 - deckIndex
         val source = if (deckIndex == 0) deckA else deckB
         val target = if (deckIndex == 0) deckB else deckA
         val label = if (deckIndex == 0) "A" else "B"
         val otherLabel = if (deckIndex == 0) "B" else "A"
-        val syncedPct = DjConsoleMath.computeSyncPitchPercent(source.metadata.bpm, target.effectiveBpm())
-        if (syncedPct == null) {
+
+        // Toggle OFF if already locked in SYNC
+        if (source.syncLocked) {
+            if (engineReady) AudioBridge.nativeDisableDeckSync(deckIndex)
+            updateDeckState(deckIndex) {
+                it.copy(syncLocked = false, syncRole = DeckSyncRole.NONE, syncMultiplier = 1.0)
+            }
+            DiagnosticJournal.write("INFO", "Deck $label SYNC OFF (vitesse libre à ${DjConsoleMath.formatPitchPercent(source.pitchPercent, source.pitchEnabled)}).")
+            status = "Player $label · SYNC désactivé."
+            return
+        }
+
+        val plan = DjConsoleMath.computeProSyncPlan(
+            slaveBaseBpm = source.metadata.bpm,
+            masterEffectiveBpm = target.effectiveBpm(),
+            safetyLimit = syncSafetyLimit,
+            allowHalfDouble = true
+        )
+        if (plan == null) {
             status = "Sync $label→$otherLabel indisponible : BPM requis sur les deux Decks."
             DiagnosticJournal.write("WARN", "Sync Deck $label ignoré (BPM manquant sur A ou B).")
             return
         }
-        updateDeckState(deckIndex) { it.copy(pitchEnabled = true, pitchPercent = syncedPct) }
+
+        var appliedPitch = plan.pitchPercent
+        var appliedMult = plan.relation.multiplier
+        var phaseErrMs = 0.0
         if (engineReady) {
-            AudioBridge.nativeSetDeckPitchEnabled(deckIndex, true)
-            AudioBridge.nativeSetDeckPitchPercent(deckIndex, syncedPct)
+            source.metadata.bpm?.let { AudioBridge.nativeSetDeckBpmOverride(deckIndex, it) }
+            target.metadata.bpm?.let { AudioBridge.nativeSetDeckBpmOverride(otherIndex, it) }
+            AudioBridge.nativeSetSyncSafetyLimits(syncSafetyLimit.minRatio, syncSafetyLimit.maxRatio)
+            val ok = AudioBridge.nativeEnableDeckSync(deckIndex, beatAlign = true, allowHalfDouble = true)
+            if (ok) {
+                val liveRatio = AudioBridge.nativeGetDeckEffectiveSpeedRatio(deckIndex)
+                appliedPitch = ((liveRatio - 1.0) * 100.0).toFloat()
+                appliedMult = AudioBridge.nativeGetDeckSyncMultiplier(deckIndex)
+                phaseErrMs = AudioBridge.nativeGetDeckPhaseErrorMs(deckIndex)
+                telemetry.setPositionForDeck(deckIndex, AudioBridge.nativeGetDeckPositionSeconds(deckIndex).toFloat().coerceAtLeast(0f))
+            }
         }
-        val eff = DjConsoleMath.computeEffectiveBpm(source.metadata.bpm, true, syncedPct)
-        val pctTxt = DjConsoleMath.formatPitchPercent(syncedPct, true)
-        DiagnosticJournal.write("INFO", "Deck $label SYNC -> Deck $otherLabel : pitch=$pctTxt bpm=${eff?.roundToInt() ?: "--"}")
-        status = "Player $label synchronisé sur $otherLabel ($pctTxt · ${eff?.roundToInt() ?: "--"} BPM)."
+
+        masterDeckIndex = otherIndex
+        // NEVER alter Master deck pitch/BPM — only mark its role as MASTER
+        updateDeckState(otherIndex) {
+            it.copy(syncRole = DeckSyncRole.MASTER, syncLocked = false, syncMultiplier = 1.0)
+        }
+        updateDeckState(deckIndex) {
+            it.copy(
+                pitchEnabled = true,
+                pitchPercent = appliedPitch,
+                syncRole = DeckSyncRole.SLAVE,
+                syncLocked = true,
+                syncMultiplier = appliedMult
+            )
+        }
+
+        val eff = DjConsoleMath.computeEffectiveBpm(source.metadata.bpm, true, appliedPitch)
+        val pctTxt = DjConsoleMath.formatPitchPercent(appliedPitch, true)
+        val modeTag = when {
+            appliedMult < 0.75 -> "1:2 HALF"
+            appliedMult > 1.5 -> "2:1 DBL"
+            else -> "1:1"
+        }
+        val clampNote = if (plan.clampedBySafetyLimit) " [LIM ${syncSafetyLimit.label}]" else ""
+        DiagnosticJournal.write(
+            "INFO",
+            String.format(
+                java.util.Locale.US,
+                "SYNC ON: Slave %s (%.1f->%.1f BPM, %s, %s) -> Master %s (%.1f BPM) | err=%.1fms conf=%.2f%s",
+                label,
+                source.metadata.bpm ?: 0.0,
+                eff ?: 0.0,
+                pctTxt,
+                modeTag,
+                otherLabel,
+                plan.masterEffectiveBpm,
+                phaseErrMs,
+                source.bpmConfidence,
+                clampNote
+            )
+        )
+        status = "Player $label SYNC $modeTag -> $otherLabel ($pctTxt · ${String.format(java.util.Locale.US, "%.1f", eff ?: 0.0)} BPM)$clampNote."
     }
 
     fun handleTriggerHotCue(deckIndex: Int, slot: Int) {
@@ -1867,6 +2084,12 @@ private fun DeckStudioScreen(
                     onPitchBendChange = { dir -> handleDeckPitchBendChange(0, dir) },
                     onToggleMasterTempo = { handleToggleDeckMasterTempo(0) },
                     onSyncBpm = { handleSyncDeckBpm(0) },
+                    onSetMasterDeck = { handleSetMasterDeck(0) },
+                    onCycleSyncSafetyLimit = { handleCycleSyncSafetyLimit() },
+                    syncSafetyLimit = syncSafetyLimit,
+                    referenceBpm = if (masterDeckIndex == 1) deckB.effectiveBpm() else null,
+                    phaseErrorBeatsProvider = { telemetry.deckAPhaseErrorBeats },
+                    phaseErrorMsProvider = { telemetry.deckAPhaseErrorMs },
                     onTriggerHotCue = { slot -> handleTriggerHotCue(0, slot) },
                     onClearHotCue = { slot -> handleClearHotCue(0, slot) },
                     onToggleLoop = { handleToggleDeckLoop(0) },
@@ -2010,6 +2233,12 @@ private fun DeckStudioScreen(
                     onPitchBendChange = { dir -> handleDeckPitchBendChange(1, dir) },
                     onToggleMasterTempo = { handleToggleDeckMasterTempo(1) },
                     onSyncBpm = { handleSyncDeckBpm(1) },
+                    onSetMasterDeck = { handleSetMasterDeck(1) },
+                    onCycleSyncSafetyLimit = { handleCycleSyncSafetyLimit() },
+                    syncSafetyLimit = syncSafetyLimit,
+                    referenceBpm = if (masterDeckIndex == 0) deckA.effectiveBpm() else null,
+                    phaseErrorBeatsProvider = { telemetry.deckBPhaseErrorBeats },
+                    phaseErrorMsProvider = { telemetry.deckBPhaseErrorMs },
                     onTriggerHotCue = { slot -> handleTriggerHotCue(1, slot) },
                     onClearHotCue = { slot -> handleClearHotCue(1, slot) },
                     onToggleLoop = { handleToggleDeckLoop(1) },

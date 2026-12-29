@@ -268,6 +268,100 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckDetectedBpm(
     return getAudioEngine().getDeckDetectedBpm(deckIndex);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetDeckBpmOverride(
+    JNIEnv*, jobject, jint deckIndex, jdouble bpm) {
+    getAudioEngine().setDeckBpmOverride(deckIndex, bpm);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckEffectiveBpm(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckEffectiveBpm(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckEffectiveSpeedRatio(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckEffectiveSpeedRatio(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckFirstBeatSeconds(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckFirstBeatSeconds(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckBpmConfidence(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckBpmConfidence(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckBeatPhase(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckBeatPhase(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckPhaseErrorBeats(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckPhaseErrorBeats(deckIndex);
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckPhaseErrorMs(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckPhaseErrorMs(deckIndex);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetMasterDeck(
+    JNIEnv*, jobject, jint deckIndex) {
+    getAudioEngine().setMasterDeck(deckIndex);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetMasterDeck(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getMasterDeck();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeSetSyncSafetyLimits(
+    JNIEnv*, jobject, jfloat minRatio, jfloat maxRatio) {
+    getAudioEngine().setSyncSafetyLimits(minRatio, maxRatio);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeEnableDeckSync(
+    JNIEnv*, jobject, jint slaveDeckIndex, jboolean beatAlign, jboolean allowHalfDouble) {
+    return getAudioEngine().enableDeckSync(
+        slaveDeckIndex,
+        beatAlign == JNI_TRUE,
+        allowHalfDouble == JNI_TRUE
+    ) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeDisableDeckSync(
+    JNIEnv*, jobject, jint deckIndex) {
+    getAudioEngine().disableDeckSync(deckIndex);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeIsDeckSyncLocked(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().isDeckSyncLocked(deckIndex) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckSyncMultiplier(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckSyncMultiplier(deckIndex);
+}
+
 extern "C" JNIEXPORT jdouble JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeTriggerDeckHotCue(
     JNIEnv*, jobject, jint deckIndex, jint slot) {
