@@ -183,6 +183,12 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetMasterLevel(
 }
 
 extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckPreEqPeak(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckPreEqPeak(deckIndex);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckPreFaderPeak(
     JNIEnv*, jobject, jint deckIndex) {
     return getAudioEngine().getDeckPreFaderPeak(deckIndex);
@@ -195,9 +201,39 @@ Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetSampleMixLevel(
 }
 
 extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetMasterPreLimiterPeak(
+    JNIEnv*, jobject) {
+    return getAudioEngine().getMasterPreLimiterPeak();
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
 Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetMasterLimiterGainReductionDb(
     JNIEnv*, jobject) {
     return getAudioEngine().getMasterLimiterGainReductionDb();
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckGainDb(
+    JNIEnv*, jobject, jint deckIndex) {
+    return getAudioEngine().getDeckGainDb(deckIndex);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDeckEqDb(
+    JNIEnv*, jobject, jint deckIndex, jint band) {
+    return getAudioEngine().getDeckEqDb(deckIndex, band);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDspNonFiniteCount(
+    JNIEnv*, jobject) {
+    return static_cast<jlong>(getAudioEngine().getDspNonFiniteCount());
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_dskilushang_bpmdskstudio_audio_AudioBridge_nativeGetDspClipCount(
+    JNIEnv*, jobject) {
+    return static_cast<jlong>(getAudioEngine().getDspClipCount());
 }
 
 // --- Real DJ Extensions: Pitch, Bend, Master Tempo, Detected BPM, Hot Cues, Loops, AGC, PFL, REC ---

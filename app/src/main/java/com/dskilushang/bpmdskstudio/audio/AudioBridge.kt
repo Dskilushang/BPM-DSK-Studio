@@ -65,10 +65,16 @@ object AudioBridge {
     external fun nativeSetDeckEq(deckIndex: Int, band: Int, gainDb: Float)
 
     external fun nativeGetDeckLevel(deckIndex: Int): Float
+    external fun nativeGetDeckPreEqPeak(deckIndex: Int): Float
     external fun nativeGetDeckPreFaderPeak(deckIndex: Int): Float
     external fun nativeGetSampleMixLevel(): Float
+    external fun nativeGetMasterPreLimiterPeak(): Float
     external fun nativeGetMasterLevel(): Float
     external fun nativeGetMasterLimiterGainReductionDb(): Float
+    external fun nativeGetDeckGainDb(deckIndex: Int): Float
+    external fun nativeGetDeckEqDb(deckIndex: Int, band: Int): Float
+    external fun nativeGetDspNonFiniteCount(): Long
+    external fun nativeGetDspClipCount(): Long
 
     // Real DJ Extensions: Pitch, Bend, Master Tempo, Detected BPM, Hot Cues, Loops, AGC, PFL, REC
     external fun nativeSetDeckPitchEnabled(deckIndex: Int, enabled: Boolean)

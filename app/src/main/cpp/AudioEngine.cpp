@@ -21,17 +21,20 @@ constexpr float kMinPitchBendPercent = -8.0F;
 constexpr float kMaxPitchBendPercent = 8.0F;
 constexpr double kMinLoopLengthSec = 0.08;
 
-// Authentic DJ 3-band EQ frequencies + subsonic DC/rumble protection
+// Authentic DJ 3-band EQ frequencies + 4th-order Butterworth 30 Hz subsonic HPF (-24 dB/oct)
 constexpr double kPi64 = 3.14159265358979323846;
-constexpr double kSubsonicHpfHz = 28.0;
+constexpr double kSubsonicHpfHz = 30.0;
+constexpr double kButterworth4Q1 = 0.5411961001461970;
+constexpr double kButterworth4Q2 = 1.3065629648763766;
 constexpr double kLowShelfHz = 110.0;
 constexpr double kMidPeakHz = 1000.0;
 constexpr double kHighShelfHz = 5000.0;
 constexpr double kButterworthQ = 0.70710678118654752440;
 constexpr double kMidQ = 0.85;
 constexpr double kEqUnityDeadbandDb = 0.05;
-constexpr float kEqMaxStepDbPerSubBlock = 0.45F;
-constexpr int kEqSubBlockSamples = 32;
+constexpr float kEqMaxStepDbPerSubBlock = 0.12F;
+constexpr int kEqSubBlockSamples = 16;
+constexpr float kChannelFloatSafetyLimit = 8.0F; // +18 dBFS internal float headroom
 
 constexpr double kEndOfTrackToleranceSeconds = 0.05;
 constexpr double kGainSmoothingTimeSeconds = 0.008;
@@ -56,6 +59,13 @@ void updateMeterLevel(std::atomic<float>& target, float blockPeak) noexcept {
     const auto smoothed = clamped > previous ? clamped : previous * 0.84F;
     target.store(smoothed < 0.001F ? 0.0F : smoothed, std::memory_order_relaxed);
 }
+
+void updateUnclampedPeakLevel(std::atomic<float>& target, float blockPeak) noexcept {
+    const auto safe = std::isfinite(blockPeak) ? std::clamp(blockPeak, 0.0F, kChannelFloatSafetyLimit) : 0.0F;
+    const auto previous = target.load(std::memory_order_relaxed);
+    const auto smoothed = safe > previous ? safe : previous * 0.84F;
+    target.store(smoothed < 0.0005F ? 0.0F : smoothed, std::memory_order_relaxed);
+}
 } // namespace
 
 AudioEngine::DeckChannel::DeckChannel()
@@ -71,52 +81,124 @@ void AudioEngine::StereoPeakLimiter::prepare(
     double sampleRate,
     float thresh,
     float ceil,
-    double attackMs,
+    double lookaheadMs,
     double holdMs,
     double releaseMs
 ) noexcept {
     const double sr = std::max(8000.0, sampleRate);
     threshold = thresh;
     ceiling = ceil;
-    attackCoeff = static_cast<float>(1.0 - std::exp(-1.0 / std::max(1.0, (attackMs * 0.001) * sr)));
+    lookaheadSamples = std::clamp(
+        static_cast<int>(std::llround((lookaheadMs * 0.001) * sr)),
+        2,
+        kMaxLookahead
+    );
     releaseCoeff = static_cast<float>(1.0 - std::exp(-1.0 / std::max(1.0, (releaseMs * 0.001) * sr)));
     holdSamples = std::max(0, static_cast<int>(std::llround((holdMs * 0.001) * sr)));
     reset();
 }
 
 void AudioEngine::StereoPeakLimiter::reset() noexcept {
+    delayL.fill(0.0F);
+    delayR.fill(0.0F);
+    gainBuf.fill(1.0F);
+    dequeIdx.fill(0);
+    dequeVal.fill(0.0F);
+    dequeHead = 0;
+    dequeTail = 0;
+    dequeCount = 0;
+    delayPos = 0;
+    gainPos = 0;
+    sampleCounter = 0;
+    gainSum = static_cast<double>(lookaheadSamples);
     envelope = 0.0F;
-    currentGain = 1.0F;
     holdSamplesRemaining = 0;
 }
 
-float AudioEngine::StereoPeakLimiter::processSample(float& l, float& r) noexcept {
+float AudioEngine::StereoPeakLimiter::processSample(
+    float& l,
+    float& r,
+    std::atomic<std::int64_t>& clipCounter
+) noexcept {
+    // 1. Read delayed stereo sample and push incoming stereo sample into lookahead ring
+    const float delayedL = delayL[static_cast<std::size_t>(delayPos)];
+    const float delayedR = delayR[static_cast<std::size_t>(delayPos)];
+    delayL[static_cast<std::size_t>(delayPos)] = l;
+    delayR[static_cast<std::size_t>(delayPos)] = r;
+    delayPos = (delayPos + 1) % lookaheadSamples;
+
+    // 2. O(1) monotonic deque sliding maximum over the L-sample lookahead window
     const float peak = std::max(std::fabs(l), std::fabs(r));
-    if (peak > envelope) {
-        envelope += attackCoeff * (peak - envelope);
+    const std::uint64_t n = sampleCounter++;
+
+    while (dequeCount > 0) {
+        const int backIdx = (dequeTail - 1 + kMaxLookahead) % kMaxLookahead;
+        if (dequeVal[static_cast<std::size_t>(backIdx)] <= peak) {
+            dequeTail = backIdx;
+            --dequeCount;
+        } else {
+            break;
+        }
+    }
+    dequeIdx[static_cast<std::size_t>(dequeTail)] = n;
+    dequeVal[static_cast<std::size_t>(dequeTail)] = peak;
+    dequeTail = (dequeTail + 1) % kMaxLookahead;
+    ++dequeCount;
+
+    const std::uint64_t windowMinIdx = (n >= static_cast<std::uint64_t>(lookaheadSamples))
+        ? (n - static_cast<std::uint64_t>(lookaheadSamples))
+        : 0ULL;
+    while (dequeCount > 0 && n >= static_cast<std::uint64_t>(lookaheadSamples) &&
+           dequeIdx[static_cast<std::size_t>(dequeHead)] <= windowMinIdx) {
+        dequeHead = (dequeHead + 1) % kMaxLookahead;
+        --dequeCount;
+    }
+    const float windowPeak = dequeCount > 0 ? dequeVal[static_cast<std::size_t>(dequeHead)] : peak;
+
+    // 3. Peak-hold + smooth release envelope (30 ms hold >= 20 Hz half-period -> zero bass ripple)
+    if (windowPeak >= envelope) {
+        envelope = windowPeak;
         holdSamplesRemaining = holdSamples;
     } else if (holdSamplesRemaining > 0) {
         --holdSamplesRemaining;
     } else {
-        envelope += releaseCoeff * (peak - envelope);
+        envelope += releaseCoeff * (windowPeak - envelope);
     }
 
-    float targetGain = 1.0F;
-    if (envelope > threshold) {
-        targetGain = ceiling / std::max(envelope, ceiling);
-    }
-    const float instantRequired = (peak > ceiling) ? (ceiling / peak) : 1.0F;
-    const float desiredGain = std::min(targetGain, instantRequired);
-
-    if (desiredGain < currentGain) {
-        currentGain = desiredGain;
+    // 4. Exact L-sample moving-average lookahead gain ramp (unity 1.0 when envelope <= threshold)
+    const float targetGain = (envelope > threshold) ? (ceiling / std::max(envelope, ceiling)) : 1.0F;
+    const float oldGain = gainBuf[static_cast<std::size_t>(gainPos)];
+    gainBuf[static_cast<std::size_t>(gainPos)] = targetGain;
+    gainPos = (gainPos + 1) % lookaheadSamples;
+    if (gainPos == 0) {
+        // Drift-free exact sum refresh every L samples (O(1) amortized)
+        double exactSum = 0.0;
+        for (int k = 0; k < lookaheadSamples; ++k) {
+            exactSum += static_cast<double>(gainBuf[static_cast<std::size_t>(k)]);
+        }
+        gainSum = exactSum;
     } else {
-        currentGain += releaseCoeff * (desiredGain - currentGain);
+        gainSum += static_cast<double>(targetGain) - static_cast<double>(oldGain);
     }
 
-    l = std::clamp(l * currentGain, -0.995F, 0.995F);
-    r = std::clamp(r * currentGain, -0.995F, 0.995F);
-    return currentGain;
+    const float appliedGain = std::clamp(
+        static_cast<float>(gainSum / static_cast<double>(lookaheadSamples)),
+        0.0F,
+        1.0F
+    );
+
+    float outL = delayedL * appliedGain;
+    float outR = delayedR * appliedGain;
+    const float outPeak = std::max(std::fabs(outL), std::fabs(outR));
+    if (outPeak > ceiling + 1e-4F) {
+        const float safetyScale = ceiling / outPeak;
+        outL *= safetyScale;
+        outR *= safetyScale;
+        clipCounter.fetch_add(1, std::memory_order_relaxed);
+    }
+    l = outL;
+    r = outR;
+    return appliedGain;
 }
 
 void AudioEngine::StereoPitchShifter::reset() noexcept {
@@ -532,6 +614,7 @@ std::string AudioEngine::loadDeck(int deckIndex, const std::string& filePath) {
     deck.detectedBpm.store(detectedBpm, std::memory_order_release);
     deck.filterResetNeeded.store(true, std::memory_order_release);
     deck.level.store(0.0F, std::memory_order_relaxed);
+    deck.preEqPeak.store(0.0F, std::memory_order_relaxed);
     deck.preFaderPeak.store(0.0F, std::memory_order_relaxed);
     deck.loaded.store(true, std::memory_order_release);
 
@@ -1080,6 +1163,7 @@ void AudioEngine::stopDeck(int deckIndex) {
     deck.transport.stop();
     deck.transport.setPosition(0.0);
     deck.level.store(0.0F, std::memory_order_relaxed);
+    deck.preEqPeak.store(0.0F, std::memory_order_relaxed);
     deck.preFaderPeak.store(0.0F, std::memory_order_relaxed);
 }
 
@@ -1100,6 +1184,7 @@ double AudioEngine::cueDeck(int deckIndex) {
         deck.cuePositionSeconds.store(cuePos, std::memory_order_release);
         deck.transport.setPosition(cuePos);
         deck.level.store(0.0F, std::memory_order_relaxed);
+        deck.preEqPeak.store(0.0F, std::memory_order_relaxed);
         deck.preFaderPeak.store(0.0F, std::memory_order_relaxed);
         return cuePos;
     }
@@ -1236,7 +1321,18 @@ void AudioEngine::setDeckGainDb(int deckIndex, float gainDb) noexcept {
     if (deckIndex != 0 && deckIndex != 1) {
         return;
     }
-    deckFor(deckIndex).gainDb.store(std::clamp(gainDb, kMinGainDb, kMaxGainDb), std::memory_order_relaxed);
+    const auto clamped = std::clamp(gainDb, kMinGainDb, kMaxGainDb);
+    auto& deck = deckFor(deckIndex);
+    const auto prev = deck.gainDb.exchange(clamped, std::memory_order_relaxed);
+    if (std::fabs(clamped - prev) >= 0.25F) {
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            "BPMDSK-Audio",
+            "Deck %c GAIN=%.2f dB",
+            deckIndex == 0 ? 'A' : 'B',
+            static_cast<double>(clamped)
+        );
+    }
 }
 
 void AudioEngine::setMasterVolume(float volume) noexcept {
@@ -1249,20 +1345,38 @@ void AudioEngine::setDeckEq(int deckIndex, int band, float gainDb) noexcept {
     }
     const auto clamped = std::clamp(gainDb, kMinEqDb, kMaxEqDb);
     auto& deck = deckFor(deckIndex);
+    float prev = 0.0F;
+    const char* bandName = "?";
     switch (band) {
         case 0:
-            deck.eqLowDb.store(clamped, std::memory_order_relaxed);
+            prev = deck.eqLowDb.exchange(clamped, std::memory_order_relaxed);
+            bandName = "LOW";
             break;
         case 1:
-            deck.eqMidDb.store(clamped, std::memory_order_relaxed);
+            prev = deck.eqMidDb.exchange(clamped, std::memory_order_relaxed);
+            bandName = "MID";
             break;
         case 2:
-            deck.eqHighDb.store(clamped, std::memory_order_relaxed);
+            prev = deck.eqHighDb.exchange(clamped, std::memory_order_relaxed);
+            bandName = "HIGH";
             break;
         default:
             return;
     }
     deck.eqDirty.store(true, std::memory_order_release);
+    if (std::fabs(clamped - prev) >= 0.25F) {
+        __android_log_print(
+            ANDROID_LOG_INFO,
+            "BPMDSK-Audio",
+            "Deck %c EQ %s=%.2f dB (L=%.2f M=%.2f H=%.2f)",
+            deckIndex == 0 ? 'A' : 'B',
+            bandName,
+            static_cast<double>(clamped),
+            static_cast<double>(deck.eqLowDb.load(std::memory_order_relaxed)),
+            static_cast<double>(deck.eqMidDb.load(std::memory_order_relaxed)),
+            static_cast<double>(deck.eqHighDb.load(std::memory_order_relaxed))
+        );
+    }
 }
 
 float AudioEngine::getDeckLevel(int deckIndex) const noexcept {
@@ -1270,6 +1384,13 @@ float AudioEngine::getDeckLevel(int deckIndex) const noexcept {
         return 0.0F;
     }
     return deckFor(deckIndex).level.load(std::memory_order_relaxed);
+}
+
+float AudioEngine::getDeckPreEqPeak(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) {
+        return 0.0F;
+    }
+    return deckFor(deckIndex).preEqPeak.load(std::memory_order_relaxed);
 }
 
 float AudioEngine::getDeckPreFaderPeak(int deckIndex) const noexcept {
@@ -1283,12 +1404,44 @@ float AudioEngine::getSampleMixLevel() const noexcept {
     return sampleMixLevel.load(std::memory_order_relaxed);
 }
 
+float AudioEngine::getMasterPreLimiterPeak() const noexcept {
+    return masterPreLimiterPeak.load(std::memory_order_relaxed);
+}
+
 float AudioEngine::getMasterLevel() const noexcept {
     return masterLevel.load(std::memory_order_relaxed);
 }
 
 float AudioEngine::getMasterLimiterGainReductionDb() const noexcept {
     return masterLimiterGainReductionDb.load(std::memory_order_relaxed);
+}
+
+float AudioEngine::getDeckGainDb(int deckIndex) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) {
+        return 0.0F;
+    }
+    return deckFor(deckIndex).gainDb.load(std::memory_order_relaxed);
+}
+
+float AudioEngine::getDeckEqDb(int deckIndex, int band) const noexcept {
+    if (deckIndex != 0 && deckIndex != 1) {
+        return 0.0F;
+    }
+    const auto& deck = deckFor(deckIndex);
+    switch (band) {
+        case 0: return deck.eqLowDb.load(std::memory_order_relaxed);
+        case 1: return deck.eqMidDb.load(std::memory_order_relaxed);
+        case 2: return deck.eqHighDb.load(std::memory_order_relaxed);
+        default: return 0.0F;
+    }
+}
+
+std::int64_t AudioEngine::getDspNonFiniteCount() const noexcept {
+    return dspNonFiniteCount.load(std::memory_order_relaxed);
+}
+
+std::int64_t AudioEngine::getDspClipCount() const noexcept {
+    return dspClipCount.load(std::memory_order_relaxed);
 }
 
 bool AudioEngine::isDeckLoaded(int deckIndex) const noexcept {
@@ -1342,9 +1495,12 @@ void AudioEngine::shutdown() {
     deckB.transport.stop();
     deckA.level.store(0.0F, std::memory_order_relaxed);
     deckB.level.store(0.0F, std::memory_order_relaxed);
+    deckA.preEqPeak.store(0.0F, std::memory_order_relaxed);
+    deckB.preEqPeak.store(0.0F, std::memory_order_relaxed);
     deckA.preFaderPeak.store(0.0F, std::memory_order_relaxed);
     deckB.preFaderPeak.store(0.0F, std::memory_order_relaxed);
     sampleMixLevel.store(0.0F, std::memory_order_relaxed);
+    masterPreLimiterPeak.store(0.0F, std::memory_order_relaxed);
     masterLevel.store(0.0F, std::memory_order_relaxed);
     masterLimiterGainReductionDb.store(0.0F, std::memory_order_relaxed);
 
@@ -1392,7 +1548,8 @@ void AudioEngine::updateDeckFilters(DeckChannel& deck, double sampleRate, bool f
     if (rateChanged) {
         deck.preparedSampleRate = safeRate;
         for (int ch = 0; ch < 2; ++ch) {
-            configureHighPass64(deck.subsonicHpf[ch], safeRate, kSubsonicHpfHz, kButterworthQ);
+            configureHighPass64(deck.subsonicHpf1[ch], safeRate, kSubsonicHpfHz, kButterworth4Q1);
+            configureHighPass64(deck.subsonicHpf2[ch], safeRate, kSubsonicHpfHz, kButterworth4Q2);
         }
         forceUpdate = true;
     }
@@ -1451,7 +1608,8 @@ void AudioEngine::processDeckChunk(
     double sampleRate,
     float smoothAlpha,
     float& postFaderPeakOut,
-    float& preFaderPeakOut
+    float& preEqPeakOut,
+    float& postEqPeakOut
 ) noexcept {
     // Seamless Loop wrap check before pulling block
     if (deck.loopActive.load(std::memory_order_acquire) && deck.transport.isPlaying()) {
@@ -1481,12 +1639,12 @@ void AudioEngine::processDeckChunk(
 
     if (deck.filterResetNeeded.exchange(false, std::memory_order_acq_rel)) {
         for (int ch = 0; ch < 2; ++ch) {
-            deck.subsonicHpf[ch].reset();
+            deck.subsonicHpf1[ch].reset();
+            deck.subsonicHpf2[ch].reset();
             deck.lowFilter[ch].reset();
             deck.midFilter[ch].reset();
             deck.highFilter[ch].reset();
         }
-        deck.channelLimiter.reset();
         deck.pitchShifter.reset();
         updateDeckFilters(deck, sampleRate, true);
     }
@@ -1510,8 +1668,9 @@ void AudioEngine::processDeckChunk(
     float loopEnv = deck.loopDeclickGain;
     const float loopEnvStep = 1.0F / std::max(1.0F, static_cast<float>(0.003 * sampleRate));
 
-    float prePeak = 0.0F;
-    float postPeak = 0.0F;
+    float preEqPeak = 0.0F;
+    float postEqPeak = 0.0F;
+    float postFaderPeak = 0.0F;
 
     int offset = 0;
     while (offset < numSamples) {
@@ -1528,13 +1687,22 @@ void AudioEngine::processDeckChunk(
                 loopEnv = std::min(1.0F, loopEnv + loopEnvStep);
             }
 
-            // Stage 1: Input Trim (GAIN) + Loop De-Click
-            double sL = static_cast<double>(left[idx]) * static_cast<double>(inputGain * loopEnv);
-            double sR = static_cast<double>(right[idx]) * static_cast<double>(inputGain * loopEnv);
+            float inL = left[idx];
+            float inR = right[idx];
+            if (!std::isfinite(inL) || !std::isfinite(inR)) {
+                dspNonFiniteCount.fetch_add(1, std::memory_order_relaxed);
+                inL = 0.0F;
+                inR = 0.0F;
+            }
 
-            // Stage 2: 28 Hz Subsonic HPF (removes DC / sub-bass rumble before LOW boost)
-            sL = deck.subsonicHpf[0].process(sL);
-            sR = deck.subsonicHpf[1].process(sR);
+            // Stage 1: Input Trim (GAIN) + Loop De-Click
+            double sL = static_cast<double>(inL) * static_cast<double>(inputGain * loopEnv);
+            double sR = static_cast<double>(inR) * static_cast<double>(inputGain * loopEnv);
+            preEqPeak = std::max(preEqPeak, std::max(std::fabs(static_cast<float>(sL)), std::fabs(static_cast<float>(sR))));
+
+            // Stage 2: 4th-order 30 Hz Butterworth Subsonic HPF (-24 dB/oct prevents sub-bass buzz under LOW boost)
+            sL = deck.subsonicHpf2[0].process(deck.subsonicHpf1[0].process(sL));
+            sR = deck.subsonicHpf2[1].process(deck.subsonicHpf1[1].process(sR));
 
             // Stage 3: 64-bit 3-Band DJ EQ (exact unity bypass at 0 dB)
             sL = deck.lowFilter[0].process(sL);
@@ -1547,12 +1715,22 @@ void AudioEngine::processDeckChunk(
 
             float fL = static_cast<float>(sL);
             float fR = static_cast<float>(sR);
-            prePeak = std::max(prePeak, std::max(std::fabs(fL), std::fabs(fR)));
+            if (!std::isfinite(fL) || !std::isfinite(fR)) {
+                dspNonFiniteCount.fetch_add(1, std::memory_order_relaxed);
+                fL = 0.0F;
+                fR = 0.0F;
+            }
 
-            // Stage 4: Transparent per-channel peak limiter (unity <= 0.94)
-            deck.channelLimiter.processSample(fL, fR);
+            // Stage 4: Full 32-bit float internal channel headroom (+18 dBFS safety guard only;
+            // no pre-fader 0.94 ceiling clamp so EQ boosts keep crystal-clear mids & highs).
+            if (std::fabs(fL) > kChannelFloatSafetyLimit || std::fabs(fR) > kChannelFloatSafetyLimit) {
+                fL = std::clamp(fL, -kChannelFloatSafetyLimit, kChannelFloatSafetyLimit);
+                fR = std::clamp(fR, -kChannelFloatSafetyLimit, kChannelFloatSafetyLimit);
+                dspClipCount.fetch_add(1, std::memory_order_relaxed);
+            }
+            postEqPeak = std::max(postEqPeak, std::max(std::fabs(fL), std::fabs(fR)));
 
-            // Capture Pre-Fader Listen (MON) tap (post-EQ/limiter, pre-fader, pre-crossfader)
+            // Capture Pre-Fader Listen (MON) tap (post-EQ, pre-fader, pre-crossfader)
             preL[idx] = fL;
             preR[idx] = fR;
 
@@ -1561,14 +1739,15 @@ void AudioEngine::processDeckChunk(
             fR *= chanVolume;
             left[idx] = fL;
             right[idx] = fR;
-            postPeak = std::max(postPeak, std::max(std::fabs(fL), std::fabs(fR)));
+            postFaderPeak = std::max(postFaderPeak, std::max(std::fabs(fL), std::fabs(fR)));
         }
 
         offset += subCount;
     }
 
     for (int ch = 0; ch < 2; ++ch) {
-        deck.subsonicHpf[ch].flushDenormals();
+        deck.subsonicHpf1[ch].flushDenormals();
+        deck.subsonicHpf2[ch].flushDenormals();
         deck.lowFilter[ch].flushDenormals();
         deck.midFilter[ch].flushDenormals();
         deck.highFilter[ch].flushDenormals();
@@ -1577,8 +1756,9 @@ void AudioEngine::processDeckChunk(
     deck.smoothedInputGain = inputGain;
     deck.smoothedVolume = chanVolume;
     deck.loopDeclickGain = loopEnv;
-    preFaderPeakOut = prePeak;
-    postFaderPeakOut = postPeak;
+    preEqPeakOut = preEqPeak;
+    postEqPeakOut = postEqPeak;
+    postFaderPeakOut = postFaderPeak;
 }
 
 void AudioEngine::mixSamplePadsIntoChunk(
@@ -1721,7 +1901,7 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) 
     lastFadeGainB.store(smoothedFadeGainB, std::memory_order_relaxed);
     smoothedMasterGain = masterVolume.load(std::memory_order_relaxed);
 
-    auto prepareDeckDsp = [actualSampleRate](DeckChannel& deck) {
+    auto prepareDeckDsp = [](DeckChannel& deck) {
         deck.smoothedInputGain = dbToLinear(deck.gainDb.load(std::memory_order_relaxed));
         deck.smoothedVolume = deck.volume.load(std::memory_order_relaxed);
         deck.smoothedLowDb = deck.eqLowDb.load(std::memory_order_relaxed);
@@ -1730,13 +1910,13 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) 
         deck.loopDeclickGain = 1.0F;
         deck.preparedSampleRate = 0.0;
         for (int ch = 0; ch < 2; ++ch) {
-            deck.subsonicHpf[ch].reset();
+            deck.subsonicHpf1[ch].reset();
+            deck.subsonicHpf2[ch].reset();
             deck.lowFilter[ch].reset();
             deck.midFilter[ch].reset();
             deck.highFilter[ch].reset();
         }
         deck.pitchShifter.reset();
-        deck.channelLimiter.prepare(actualSampleRate, 0.94F, 0.985F, 0.30, 6.0, 85.0);
         deck.eqDirty.store(true, std::memory_order_release);
     };
 
@@ -1745,7 +1925,10 @@ void AudioEngine::prepareToPlay(int samplesPerBlockExpected, double sampleRate) 
     updateDeckFilters(deckA, actualSampleRate, true);
     updateDeckFilters(deckB, actualSampleRate, true);
     masterAgc.prepare(actualSampleRate);
-    masterLimiter.prepare(actualSampleRate, 0.92F, 0.985F, 0.25, 8.0, 95.0);
+    // True 2.5 ms lookahead brickwall Master limiter (unity <= 0.94, 35 ms hold, 180 ms release)
+    masterLimiter.prepare(actualSampleRate, 0.94F, 0.985F, 2.5, 35.0, 180.0);
+    dspNonFiniteCount.store(0, std::memory_order_relaxed);
+    dspClipCount.store(0, std::memory_order_relaxed);
 
     for (auto& pad : samplePads) {
         pad.smoothedVolume = pad.volume.load(std::memory_order_relaxed);
@@ -1804,9 +1987,12 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
 
     float deckABlockPeak = 0.0F;
     float deckBBlockPeak = 0.0F;
-    float deckAPrePeak = 0.0F;
-    float deckBPrePeak = 0.0F;
+    float deckAPreEqPeak = 0.0F;
+    float deckBPreEqPeak = 0.0F;
+    float deckAPostEqPeak = 0.0F;
+    float deckBPostEqPeak = 0.0F;
     float sampleBlockPeak = 0.0F;
+    float masterPreLimBlockPeak = 0.0F;
     float masterBlockPeak = 0.0F;
     float minMasterLimiterGain = 1.0F;
 
@@ -1815,16 +2001,20 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
         const auto chunkSize = std::min(info.numSamples - processed, bufferCapacity);
 
         float chunkPeakA = 0.0F;
-        float chunkPrePeakA = 0.0F;
+        float chunkPreEqA = 0.0F;
+        float chunkPostEqA = 0.0F;
         float chunkPeakB = 0.0F;
-        float chunkPrePeakB = 0.0F;
+        float chunkPreEqB = 0.0F;
+        float chunkPostEqB = 0.0F;
         float chunkSamplePeak = 0.0F;
-        processDeckChunk(deckA, chunkSize, safeRate, alpha, chunkPeakA, chunkPrePeakA);
-        processDeckChunk(deckB, chunkSize, safeRate, alpha, chunkPeakB, chunkPrePeakB);
+        processDeckChunk(deckA, chunkSize, safeRate, alpha, chunkPeakA, chunkPreEqA, chunkPostEqA);
+        processDeckChunk(deckB, chunkSize, safeRate, alpha, chunkPeakB, chunkPreEqB, chunkPostEqB);
         deckABlockPeak = std::max(deckABlockPeak, chunkPeakA);
         deckBBlockPeak = std::max(deckBBlockPeak, chunkPeakB);
-        deckAPrePeak = std::max(deckAPrePeak, chunkPrePeakA);
-        deckBPrePeak = std::max(deckBPrePeak, chunkPrePeakB);
+        deckAPreEqPeak = std::max(deckAPreEqPeak, chunkPreEqA);
+        deckBPreEqPeak = std::max(deckBPreEqPeak, chunkPreEqB);
+        deckAPostEqPeak = std::max(deckAPostEqPeak, chunkPostEqA);
+        deckBPostEqPeak = std::max(deckBPostEqPeak, chunkPostEqB);
 
         mixSamplePadsIntoChunk(chunkSize, safeRate, alpha, chunkSamplePeak);
         sampleBlockPeak = std::max(sampleBlockPeak, chunkSamplePeak);
@@ -1848,8 +2038,14 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
         auto* outR = outputChannels > 1 ? output->getWritePointer(1, info.startSample + processed) : nullptr;
 
         auto finalizeSample = [&](int sample, float sumL, float sumR) noexcept {
+            if (!std::isfinite(sumL) || !std::isfinite(sumR)) {
+                dspNonFiniteCount.fetch_add(1, std::memory_order_relaxed);
+                sumL = 0.0F;
+                sumR = 0.0F;
+            }
             masterAgc.processSample(sumL, sumR, agcOn);
-            const float gr = masterLimiter.processSample(sumL, sumR);
+            masterPreLimBlockPeak = std::max(masterPreLimBlockPeak, std::max(std::fabs(sumL), std::fabs(sumR)));
+            const float gr = masterLimiter.processSample(sumL, sumR, dspClipCount);
             minMasterLimiterGain = std::min(minMasterLimiterGain, gr);
             masterBlockPeak = std::max(masterBlockPeak, std::max(std::fabs(sumL), std::fabs(sumR)));
 
@@ -1949,9 +2145,12 @@ void AudioEngine::getNextAudioBlock(const juce::AudioSourceChannelInfo& info) {
     lastFadeGainB.store(smoothedFadeGainB, std::memory_order_relaxed);
     updateMeterLevel(deckA.level, deckABlockPeak);
     updateMeterLevel(deckB.level, deckBBlockPeak);
-    updateMeterLevel(deckA.preFaderPeak, deckAPrePeak);
-    updateMeterLevel(deckB.preFaderPeak, deckBPrePeak);
+    updateUnclampedPeakLevel(deckA.preEqPeak, deckAPreEqPeak);
+    updateUnclampedPeakLevel(deckB.preEqPeak, deckBPreEqPeak);
+    updateUnclampedPeakLevel(deckA.preFaderPeak, deckAPostEqPeak);
+    updateUnclampedPeakLevel(deckB.preFaderPeak, deckBPostEqPeak);
     updateMeterLevel(sampleMixLevel, sampleBlockPeak);
+    updateUnclampedPeakLevel(masterPreLimiterPeak, masterPreLimBlockPeak);
     updateMeterLevel(masterLevel, masterBlockPeak);
     masterLimiterGainReductionDb.store(
         minMasterLimiterGain < 0.999F ? linearToDb(minMasterLimiterGain) : 0.0F,

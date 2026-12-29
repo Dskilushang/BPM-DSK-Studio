@@ -110,10 +110,16 @@ public:
     bool isAnySamplePadPlaying() const noexcept;
 
     float getDeckLevel(int deckIndex) const noexcept;
+    float getDeckPreEqPeak(int deckIndex) const noexcept;
     float getDeckPreFaderPeak(int deckIndex) const noexcept;
     float getSampleMixLevel() const noexcept;
+    float getMasterPreLimiterPeak() const noexcept;
     float getMasterLevel() const noexcept;
     float getMasterLimiterGainReductionDb() const noexcept;
+    float getDeckGainDb(int deckIndex) const noexcept;
+    float getDeckEqDb(int deckIndex, int band) const noexcept;
+    std::int64_t getDspNonFiniteCount() const noexcept;
+    std::int64_t getDspClipCount() const noexcept;
 
     bool isDeckLoaded(int deckIndex) const noexcept;
     double getDeckPositionSeconds(int deckIndex) const noexcept;
@@ -153,6 +159,8 @@ private:
             b2 = 0.0;
             a1 = 0.0;
             a2 = 0.0;
+            z1 = 0.0;
+            z2 = 0.0;
             bypass = true;
         }
 
@@ -173,23 +181,39 @@ private:
     };
 
     /**
-     * Transparent stereo-linked envelope-following peak limiter (zero allocation).
-     * Preserves 100% unity gain below threshold (no loudness reduction at 0 dB),
-     * catches excessive GAIN / LOW / summed peaks smoothly without square-wave fuzz.
+     * Transparent stereo-linked true lookahead brickwall peak limiter (zero allocation).
+     * - 2.5 ms lookahead circular buffer (up to 256 samples, covering 8..96 kHz)
+     * - O(1) monotonic deque sliding peak detector over the lookahead window
+     * - 30 ms hold (>= half-period of 20 Hz sub-bass) -> zero 2*f bass envelope ripple
+     * - Exact L-sample linear lookahead gain ramp with drift-free double accumulator
+     * - 100% unity gain (1.0) whenever signal peaks <= threshold (0.94)
      */
     struct StereoPeakLimiter {
+        static constexpr int kMaxLookahead = 256;
+
+        std::array<float, kMaxLookahead> delayL{};
+        std::array<float, kMaxLookahead> delayR{};
+        std::array<float, kMaxLookahead> gainBuf{};
+        std::array<std::uint64_t, kMaxLookahead> dequeIdx{};
+        std::array<float, kMaxLookahead> dequeVal{};
+        int dequeHead{0};
+        int dequeTail{0};
+        int dequeCount{0};
+        int delayPos{0};
+        int gainPos{0};
+        int lookaheadSamples{120};
+        std::uint64_t sampleCounter{0};
+        double gainSum{120.0};
         float envelope{0.0F};
-        float currentGain{1.0F};
         int holdSamplesRemaining{0};
-        float attackCoeff{0.08F};
-        float releaseCoeff{0.00025F};
-        int holdSamples{350};
-        float threshold{0.92F};
+        int holdSamples{1440};
+        float releaseCoeff{0.00013F};
+        float threshold{0.94F};
         float ceiling{0.985F};
 
-        void prepare(double sampleRate, float thresh, float ceil, double attackMs, double holdMs, double releaseMs) noexcept;
+        void prepare(double sampleRate, float thresh, float ceil, double lookaheadMs, double holdMs, double releaseMs) noexcept;
         void reset() noexcept;
-        float processSample(float& l, float& r) noexcept;
+        float processSample(float& l, float& r, std::atomic<std::int64_t>& clipCounter) noexcept;
     };
 
     /**
@@ -234,12 +258,13 @@ private:
         // Real-time Master Tempo key-lock shifter
         StereoPitchShifter pitchShifter;
 
-        // 64-bit DSP chain: 28 Hz Subsonic HPF -> 110 Hz Low Shelf -> 1 kHz Mid Peak -> 5 kHz High Shelf
-        Biquad64 subsonicHpf[2];
+        // 64-bit DSP chain: 4th-order 30 Hz Subsonic HPF -> 110 Hz Low Shelf -> 1 kHz Mid Peak -> 5 kHz High Shelf
+        // Runs with full 32-bit/64-bit floating-point channel headroom (no pre-fader 0.94 ceiling crushing mids/highs).
+        Biquad64 subsonicHpf1[2];
+        Biquad64 subsonicHpf2[2];
         Biquad64 lowFilter[2];
         Biquad64 midFilter[2];
         Biquad64 highFilter[2];
-        StereoPeakLimiter channelLimiter;
 
         // Audio-thread-only smoothed parameters (no zipper noise, no clicks)
         float smoothedInputGain{1.0F};
@@ -259,6 +284,7 @@ private:
         std::atomic<bool> eqDirty{true};
         std::atomic<bool> filterResetNeeded{false};
         std::atomic<float> level{0.0F};
+        std::atomic<float> preEqPeak{0.0F};
         std::atomic<float> preFaderPeak{0.0F};
         std::atomic<double> cuePositionSeconds{0.0};
 
@@ -329,7 +355,8 @@ private:
         double sampleRate,
         float smoothAlpha,
         float& postFaderPeakOut,
-        float& preFaderPeakOut
+        float& preEqPeakOut,
+        float& postEqPeakOut
     ) noexcept;
     void mixSamplePadsIntoChunk(int numSamples, double outputSampleRate, float smoothAlpha, float& samplePeakOut) noexcept;
 
@@ -384,9 +411,12 @@ private:
     std::atomic<float> masterVolume{0.85F};
     std::atomic<bool> masterAgcEnabled{false};
     std::atomic<bool> samplePflEnabled{false};
+    std::atomic<float> masterPreLimiterPeak{0.0F};
     std::atomic<float> masterLevel{0.0F};
     std::atomic<float> sampleMixLevel{0.0F};
     std::atomic<float> masterLimiterGainReductionDb{0.0F};
+    std::atomic<std::int64_t> dspNonFiniteCount{0};
+    std::atomic<std::int64_t> dspClipCount{0};
     std::atomic<bool> juceInitialised{false};
     std::atomic<bool> audioRunning{false};
 };

@@ -386,9 +386,9 @@ internal fun BpmStudioEqualizerRack(
     val activeAccent = if (selectedDeck == 0) BpmHardwareColors.LcdAmber else BpmHardwareColors.LcdCurveCyan
     val liveLevel = if (selectedDeck == 0) telemetry.deckALevel else telemetry.deckBLevel
     val preFaderPeak = if (selectedDeck == 0) telemetry.deckAPreFaderPeak else telemetry.deckBPreFaderPeak
-    val overload = preFaderPeak >= 0.94f ||
-        telemetry.masterLimiterGrDb <= -1.5f ||
-        BpmHardwareMath.isEqOverload(activeEq, maxOf(liveLevel, preFaderPeak), activeEq.enabled)
+    val overload = telemetry.masterLimiterGrDb <= -1.0f ||
+        preFaderPeak >= 2.0f ||
+        BpmHardwareMath.isEqOverload(activeEq, liveLevel, activeEq.enabled)
 
     Column(
         modifier = modifier
@@ -400,6 +400,7 @@ internal fun BpmStudioEqualizerRack(
     ) {
         // 1. Authentic BPM Studio Pro Graphic Response Curve LCD
         BpmEqCurveLcd(
+            deckLabel = if (selectedDeck == 0) "PL A" else "PL B",
             eq = activeEq,
             accent = activeAccent,
             compact = compact,
@@ -625,6 +626,7 @@ private fun BpmEqVerticalBand(
 
 @Composable
 private fun BpmEqCurveLcd(
+    deckLabel: String,
     eq: DeckEqState,
     accent: Color,
     compact: Boolean,
@@ -678,6 +680,18 @@ private fun BpmEqCurveLcd(
                 style = Stroke(width = if (eq.enabled) 1.8.dp.toPx() else 1.dp.toPx())
             )
         }
+
+        Text(
+            text = deckLabel,
+            color = accent.copy(alpha = 0.92f),
+            fontFamily = FontFamily.Monospace,
+            fontSize = metrics.microFontSp.sp,
+            fontWeight = FontWeight.Black,
+            maxLines = 1,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(horizontal = 4.dp, vertical = 1.dp)
+        )
 
         if (!compact) {
             Text(

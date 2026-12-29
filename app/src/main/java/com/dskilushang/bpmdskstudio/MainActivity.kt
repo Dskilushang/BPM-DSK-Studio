@@ -320,6 +320,8 @@ private fun DeckStudioScreen(
     var currentRecordingPath by remember { mutableStateOf<String?>(null) }
     val autoFadeTracker = remember { AutoFadeDiagnosticTracker() }
     var lastLimiterLogMs by remember { mutableStateOf(0L) }
+    val lastEqLogMs = remember { LongArray(8) } // 4 params (G,L,M,H) x 2 decks
+    val lastEqLogDb = remember { FloatArray(8) { Float.NaN } }
 
     fun updatePadUi(padIndex: Int, transform: (SamplePadConfig) -> SamplePadConfig) {
         samplePads = samplePads.mapIndexed { idx, pad ->
@@ -385,10 +387,12 @@ private fun DeckStudioScreen(
         AudioBridge.nativeSetDeckMasterTempoEnabled(1, deckB.masterTempo)
         DiagnosticJournal.write(
             "INFO",
-            "DSP sync: HPF=28Hz EQ=110/1k/5kHz Limiter=ON AGC=${if (state.masterAgcEnabled) "ON" else "OFF"} " +
+            "DSP sync: HPF4=30Hz EQ=110/1k/5kHz LookaheadLim=2.5ms AGC=${if (state.masterAgcEnabled) "ON" else "OFF"} " +
                 "volA=${(eff.deckAVolume * 100).roundToInt()}% volB=${(eff.deckBVolume * 100).roundToInt()}% " +
                 "mstr=${(eff.masterVolume * 100).roundToInt()}% x=${String.format(java.util.Locale.US, "%.2f", state.crossfader)} " +
-                "curve=${state.fadeCurve.shortLabel}"
+                "curve=${state.fadeCurve.shortLabel} | " +
+                "A[eq=${if (state.deckAEq.enabled) "ON" else "OFF"} G=${DjConsoleMath.formatDb(eff.deckAGainDb)} L=${DjConsoleMath.formatDb(eff.deckALowDb)} M=${DjConsoleMath.formatDb(eff.deckAMidDb)} H=${DjConsoleMath.formatDb(eff.deckAHighDb)}] " +
+                "B[eq=${if (state.deckBEq.enabled) "ON" else "OFF"} G=${DjConsoleMath.formatDb(eff.deckBGainDb)} L=${DjConsoleMath.formatDb(eff.deckBLowDb)} M=${DjConsoleMath.formatDb(eff.deckBMidDb)} H=${DjConsoleMath.formatDb(eff.deckBHighDb)}]"
         )
     }
 
@@ -830,11 +834,16 @@ private fun DeckStudioScreen(
 
             val levelA = AudioBridge.nativeGetDeckLevel(0)
             val levelB = AudioBridge.nativeGetDeckLevel(1)
+            val preEqA = AudioBridge.nativeGetDeckPreEqPeak(0)
+            val preEqB = AudioBridge.nativeGetDeckPreEqPeak(1)
             val prePeakA = AudioBridge.nativeGetDeckPreFaderPeak(0)
             val prePeakB = AudioBridge.nativeGetDeckPreFaderPeak(1)
             val sampleLevel = AudioBridge.nativeGetSampleMixLevel()
+            val preLimMaster = AudioBridge.nativeGetMasterPreLimiterPeak()
             val masterLvl = AudioBridge.nativeGetMasterLevel()
             val limiterGrDb = AudioBridge.nativeGetMasterLimiterGainReductionDb()
+            val nanCount = AudioBridge.nativeGetDspNonFiniteCount()
+            val clipCount = AudioBridge.nativeGetDspClipCount()
             telemetry.updateLevels(
                 levelA = levelA,
                 levelB = levelB,
@@ -842,18 +851,47 @@ private fun DeckStudioScreen(
                 preFaderPeakA = prePeakA,
                 preFaderPeakB = prePeakB,
                 sampleLevel = sampleLevel,
-                limiterGrDb = limiterGrDb
+                limiterGrDb = limiterGrDb,
+                preEqPeakA = preEqA,
+                preEqPeakB = preEqB,
+                masterPreLimPeak = preLimMaster
             )
-            if (limiterGrDb <= -0.5f || prePeakA >= 0.94f || prePeakB >= 0.94f) {
+            val anyEqActive = kotlin.math.abs(mixerState.deckAEq.gainDb) >= 0.3f ||
+                kotlin.math.abs(mixerState.deckAEq.lowDb) >= 0.3f ||
+                kotlin.math.abs(mixerState.deckAEq.midDb) >= 0.3f ||
+                kotlin.math.abs(mixerState.deckAEq.highDb) >= 0.3f ||
+                kotlin.math.abs(mixerState.deckBEq.gainDb) >= 0.3f ||
+                kotlin.math.abs(mixerState.deckBEq.lowDb) >= 0.3f ||
+                kotlin.math.abs(mixerState.deckBEq.midDb) >= 0.3f ||
+                kotlin.math.abs(mixerState.deckBEq.highDb) >= 0.3f
+            val shouldAuditLog = (aPlaying || bPlaying) && (
+                anyEqActive ||
+                    limiterGrDb <= -0.3f ||
+                    preLimMaster >= 0.85f ||
+                    nanCount > 0L ||
+                    clipCount > 0L
+                )
+            if (shouldAuditLog) {
                 val nowMs = System.currentTimeMillis()
-                if (nowMs - lastLimiterLogMs >= 2500L) {
+                if (nowMs - lastLimiterLogMs >= 2000L) {
                     lastLimiterLogMs = nowMs
                     DiagnosticJournal.write(
-                        "INFO",
-                        String.format(
-                            java.util.Locale.US,
-                            "DSP peaks: preA=%.2f preB=%.2f smp=%.2f mstr=%.2f limGR=%.1fdB",
-                            prePeakA, prePeakB, sampleLevel, masterLvl, limiterGrDb
+                        if (nanCount > 0L || clipCount > 0L) "WARN" else "INFO",
+                        DspDiagnosticFormatter.formatStageAuditSnapshot(
+                            deckAEq = mixerState.deckAEq,
+                            deckBEq = mixerState.deckBEq,
+                            preEqA = preEqA,
+                            postEqA = prePeakA,
+                            postFaderA = levelA,
+                            preEqB = preEqB,
+                            postEqB = prePeakB,
+                            postFaderB = levelB,
+                            samplePeak = sampleLevel,
+                            preLimMaster = preLimMaster,
+                            postLimMaster = masterLvl,
+                            limiterGrDb = limiterGrDb,
+                            nanCount = nanCount,
+                            clipCount = clipCount
                         )
                     )
                 }
@@ -1422,14 +1460,49 @@ private fun DeckStudioScreen(
         }
     }
 
+    fun logEqParamIfNeeded(deckIndex: Int, slotIndex: Int, paramName: String, requestedDb: Float, eqState: DeckEqState) {
+        val idx = (deckIndex.coerceIn(0, 1) * 4) + slotIndex.coerceIn(0, 3)
+        val nowMs = System.currentTimeMillis()
+        val prevDb = lastEqLogDb[idx]
+        val delta = if (prevDb.isNaN()) Float.MAX_VALUE else kotlin.math.abs(requestedDb - prevDb)
+        val elapsed = nowMs - lastEqLogMs[idx]
+        if (elapsed >= 250L || delta >= 1.5f || (kotlin.math.abs(requestedDb) < 0.05f && delta >= 0.1f)) {
+            lastEqLogMs[idx] = nowMs
+            lastEqLogDb[idx] = requestedDb
+            val natGain = if (engineReady) AudioBridge.nativeGetDeckGainDb(deckIndex) else Float.NaN
+            val natLow = if (engineReady) AudioBridge.nativeGetDeckEqDb(deckIndex, 0) else Float.NaN
+            val natMid = if (engineReady) AudioBridge.nativeGetDeckEqDb(deckIndex, 1) else Float.NaN
+            val natHigh = if (engineReady) AudioBridge.nativeGetDeckEqDb(deckIndex, 2) else Float.NaN
+            DiagnosticJournal.write(
+                "INFO",
+                DspDiagnosticFormatter.formatEqParamChange(
+                    deckIndex = deckIndex,
+                    paramName = paramName,
+                    requestedDb = requestedDb,
+                    eqState = eqState,
+                    nativeGainDb = natGain,
+                    nativeLowDb = natLow,
+                    nativeMidDb = natMid,
+                    nativeHighDb = natHigh
+                )
+            )
+        }
+    }
+
     fun handleDeckGainChange(deckIndex: Int, gainDb: Float) {
         val clamped = gainDb.coerceIn(-12f, 12f)
-        mixerState = if (deckIndex == 0) {
-            mixerState.copy(deckAEq = mixerState.deckAEq.copy(gainDb = clamped))
+        val updatedEq = if (deckIndex == 0) {
+            mixerState.deckAEq.copy(gainDb = clamped)
         } else {
-            mixerState.copy(deckBEq = mixerState.deckBEq.copy(gainDb = clamped))
+            mixerState.deckBEq.copy(gainDb = clamped)
+        }
+        mixerState = if (deckIndex == 0) {
+            mixerState.copy(deckAEq = updatedEq)
+        } else {
+            mixerState.copy(deckBEq = updatedEq)
         }
         if (engineReady) AudioBridge.nativeSetDeckGainDb(deckIndex, clamped)
+        logEqParamIfNeeded(deckIndex, 0, "GAIN", clamped, updatedEq)
     }
 
     fun handleDeckEqChange(deckIndex: Int, band: Int, gainDb: Float) {
@@ -1446,6 +1519,12 @@ private fun DeckStudioScreen(
             mixerState.copy(deckBEq = targetEq)
         }
         if (engineReady && targetEq.enabled) AudioBridge.nativeSetDeckEq(deckIndex, band, clamped)
+        val bandName = when (band) {
+            0 -> "LOW"
+            1 -> "MID"
+            else -> "HIGH"
+        }
+        logEqParamIfNeeded(deckIndex, band + 1, bandName, clamped, targetEq)
     }
 
     fun handleToggleDeckEqEnabled(deckIndex: Int) {

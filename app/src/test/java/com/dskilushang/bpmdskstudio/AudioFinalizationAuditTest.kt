@@ -84,12 +84,12 @@ class AudioFinalizationAuditTest {
         assertEquals(0.54f, telemetry.sampleMixLevel, 1e-5f)
         assertEquals(-2.4f, telemetry.masterLimiterGrDb, 1e-5f)
 
-        // Non-finite values must clamp cleanly without poisoning UI state
+        // Non-finite and out-of-range values must clamp cleanly without poisoning UI state
         telemetry.updateLevels(
             levelA = Float.NaN,
             levelB = Float.POSITIVE_INFINITY,
             master = -1f,
-            preFaderPeakA = 3.5f,
+            preFaderPeakA = 12.0f,
             preFaderPeakB = Float.NEGATIVE_INFINITY,
             sampleLevel = Float.NaN,
             limiterGrDb = Float.NaN
@@ -97,7 +97,7 @@ class AudioFinalizationAuditTest {
         assertEquals(0f, telemetry.deckALevel, 1e-5f)
         assertEquals(0f, telemetry.deckBLevel, 1e-5f)
         assertEquals(0f, telemetry.masterLevel, 1e-5f)
-        assertEquals(1f, telemetry.deckAPreFaderPeak, 1e-5f)
+        assertEquals(8f, telemetry.deckAPreFaderPeak, 1e-5f)
         assertEquals(0f, telemetry.deckBPreFaderPeak, 1e-5f)
         assertEquals(0f, telemetry.sampleMixLevel, 1e-5f)
         assertEquals(0f, telemetry.masterLimiterGrDb, 1e-5f)
@@ -418,5 +418,70 @@ class AudioFinalizationAuditTest {
         assertFalse(mixer.samplePfl)
         assertFalse(mixer.masterAgcEnabled)
         assertFalse(mixer.autoFadeAutoStartDeck)
+    }
+
+    @Test
+    fun dspDiagnosticFormatter_recordsEqGainNativeReadbackAndStagePeaks() {
+        val eqA = DeckEqState(gainDb = 3.5f, lowDb = 6.0f, midDb = -2.0f, highDb = 1.5f, enabled = true)
+        val eqB = DeckEqState(gainDb = 0f, lowDb = 0f, midDb = 0f, highDb = 0f, enabled = false)
+
+        val changeLine = DspDiagnosticFormatter.formatEqParamChange(
+            deckIndex = 0,
+            paramName = "LOW",
+            requestedDb = 6.0f,
+            eqState = eqA,
+            nativeGainDb = 3.5f,
+            nativeLowDb = 6.0f,
+            nativeMidDb = -2.0f,
+            nativeHighDb = 1.5f
+        )
+        assertTrue(changeLine.contains("EQ Deck A LOW=+6.0dB"))
+        assertTrue(changeLine.contains("ui[eq=ON G=+3.5 L=+6.0 M=-2.0 H=+1.5]"))
+        assertTrue(changeLine.contains("native[G=+3.5 L=+6.0 M=-2.0 H=+1.5]"))
+
+        val auditLine = DspDiagnosticFormatter.formatStageAuditSnapshot(
+            deckAEq = eqA,
+            deckBEq = eqB,
+            preEqA = 0.88f,
+            postEqA = 1.44f,
+            postFaderA = 0.72f,
+            preEqB = 0.0f,
+            postEqB = 0.0f,
+            postFaderB = 0.0f,
+            samplePeak = 0.12f,
+            preLimMaster = 0.74f,
+            postLimMaster = 0.74f,
+            limiterGrDb = 0.0f,
+            nanCount = 0L,
+            clipCount = 0L
+        )
+        assertTrue(auditLine.contains("A[eq=ON G=+3.5 L=+6.0 M=-2.0 H=+1.5 preEQ=0.88 postEQ=1.44 fdr=0.72]"))
+        assertTrue(auditLine.contains("B[eq=OFF"))
+        assertTrue(auditLine.contains("MSTR[preLim=0.74 postLim=0.74 limGR=0.0dB]"))
+        assertTrue(auditLine.contains("err[nan=0 clip=0]"))
+    }
+
+    @Test
+    fun telemetryState_preservesUnclampedPostEqAndPreLimiterPeaksUpTo8() {
+        val telemetry = StudioTelemetryState()
+        telemetry.updateLevels(
+            levelA = 0.72f,
+            levelB = 0.0f,
+            master = 0.98f,
+            preFaderPeakA = 2.37f,
+            preFaderPeakB = 0.0f,
+            sampleLevel = 0.15f,
+            limiterGrDb = -1.8f,
+            preEqPeakA = 0.88f,
+            preEqPeakB = 0.0f,
+            masterPreLimPeak = 1.21f
+        )
+        assertEquals(0.88f, telemetry.deckAPreEqPeak, 1e-5f)
+        assertEquals(2.37f, telemetry.deckAPreFaderPeak, 1e-5f)
+        assertEquals(1.21f, telemetry.masterPreLimiterPeak, 1e-5f)
+        assertEquals(0.98f, telemetry.masterLevel, 1e-5f)
+        assertEquals(-1.8f, telemetry.masterLimiterGrDb, 1e-5f)
+        assertEquals(0f, TelemetryPolicy.clampPeak(Float.NaN), 1e-6f)
+        assertEquals(8f, TelemetryPolicy.clampPeak(12.5f), 1e-6f)
     }
 }

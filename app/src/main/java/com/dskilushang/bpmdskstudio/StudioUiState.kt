@@ -263,9 +263,12 @@ internal class StudioTelemetryState {
 
     var deckALevel: Float by mutableFloatStateOf(0f)
     var deckBLevel: Float by mutableFloatStateOf(0f)
+    var deckAPreEqPeak: Float by mutableFloatStateOf(0f)
+    var deckBPreEqPeak: Float by mutableFloatStateOf(0f)
     var deckAPreFaderPeak: Float by mutableFloatStateOf(0f)
     var deckBPreFaderPeak: Float by mutableFloatStateOf(0f)
     var sampleMixLevel: Float by mutableFloatStateOf(0f)
+    var masterPreLimiterPeak: Float by mutableFloatStateOf(0f)
     var masterLevel: Float by mutableFloatStateOf(0f)
     var masterLimiterGrDb: Float by mutableFloatStateOf(0f)
 
@@ -296,21 +299,30 @@ internal class StudioTelemetryState {
         preFaderPeakA: Float = 0f,
         preFaderPeakB: Float = 0f,
         sampleLevel: Float = 0f,
-        limiterGrDb: Float = 0f
+        limiterGrDb: Float = 0f,
+        preEqPeakA: Float = 0f,
+        preEqPeakB: Float = 0f,
+        masterPreLimPeak: Float = 0f
     ) {
         val safeA = TelemetryPolicy.clampUnit(levelA)
         val safeB = TelemetryPolicy.clampUnit(levelB)
         val safeM = TelemetryPolicy.clampUnit(master)
-        val safePreA = TelemetryPolicy.clampUnit(preFaderPeakA)
-        val safePreB = TelemetryPolicy.clampUnit(preFaderPeakB)
+        val safePreEqA = TelemetryPolicy.clampPeak(preEqPeakA)
+        val safePreEqB = TelemetryPolicy.clampPeak(preEqPeakB)
+        val safePreA = TelemetryPolicy.clampPeak(preFaderPeakA)
+        val safePreB = TelemetryPolicy.clampPeak(preFaderPeakB)
         val safeSample = TelemetryPolicy.clampUnit(sampleLevel)
+        val safePreLim = TelemetryPolicy.clampPeak(masterPreLimPeak)
         val safeGr = if (limiterGrDb.isFinite()) limiterGrDb.coerceIn(-48f, 0f) else 0f
         if (deckALevel != safeA) deckALevel = safeA
         if (deckBLevel != safeB) deckBLevel = safeB
         if (masterLevel != safeM) masterLevel = safeM
+        if (deckAPreEqPeak != safePreEqA) deckAPreEqPeak = safePreEqA
+        if (deckBPreEqPeak != safePreEqB) deckBPreEqPeak = safePreEqB
         if (deckAPreFaderPeak != safePreA) deckAPreFaderPeak = safePreA
         if (deckBPreFaderPeak != safePreB) deckBPreFaderPeak = safePreB
         if (sampleMixLevel != safeSample) sampleMixLevel = safeSample
+        if (masterPreLimiterPeak != safePreLim) masterPreLimiterPeak = safePreLim
         if (masterLimiterGrDb != safeGr) masterLimiterGrDb = safeGr
     }
 
@@ -339,6 +351,9 @@ internal class StudioTelemetryState {
 internal object TelemetryPolicy {
     fun clampUnit(value: Float): Float =
         if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+
+    fun clampPeak(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(0f, 8f) else 0f
 
     fun shouldUpdateDeckStructural(
         current: DeckUiState,
@@ -511,4 +526,71 @@ internal class AutoFadeDiagnosticTracker {
     private fun fmt2(v: Float): String = String.format(java.util.Locale.US, "%.2f", v)
     private fun fmt1(v: Float): String = String.format(java.util.Locale.US, "%.1f", v)
     private fun pct(v: Float): String = "${kotlin.math.round(v * 100f).toInt()}%"
+}
+
+/**
+ * Pure-Kotlin forensic DSP diagnostic formatter ensuring every EQ/GAIN change and
+ * stage-by-stage peak telemetry snapshot is logged consistently in LOGS.
+ */
+internal object DspDiagnosticFormatter {
+    fun formatEqParamChange(
+        deckIndex: Int,
+        paramName: String,
+        requestedDb: Float,
+        eqState: DeckEqState,
+        nativeGainDb: Float,
+        nativeLowDb: Float,
+        nativeMidDb: Float,
+        nativeHighDb: Float
+    ): String {
+        val deckLabel = if (deckIndex == 0) "A" else "B"
+        val eqFlag = if (eqState.enabled) "ON" else "OFF"
+        return String.format(
+            Locale.US,
+            "EQ Deck %s %s=%+.1fdB | ui[eq=%s G=%+.1f L=%+.1f M=%+.1f H=%+.1f] native[G=%+.1f L=%+.1f M=%+.1f H=%+.1f]",
+            deckLabel,
+            paramName,
+            requestedDb,
+            eqFlag,
+            eqState.gainDb,
+            eqState.lowDb,
+            eqState.midDb,
+            eqState.highDb,
+            nativeGainDb,
+            nativeLowDb,
+            nativeMidDb,
+            nativeHighDb
+        )
+    }
+
+    fun formatStageAuditSnapshot(
+        deckAEq: DeckEqState,
+        deckBEq: DeckEqState,
+        preEqA: Float,
+        postEqA: Float,
+        postFaderA: Float,
+        preEqB: Float,
+        postEqB: Float,
+        postFaderB: Float,
+        samplePeak: Float,
+        preLimMaster: Float,
+        postLimMaster: Float,
+        limiterGrDb: Float,
+        nanCount: Long,
+        clipCount: Long
+    ): String = String.format(
+        Locale.US,
+        "DSP audit: A[eq=%s G=%+.1f L=%+.1f M=%+.1f H=%+.1f preEQ=%.2f postEQ=%.2f fdr=%.2f] " +
+            "B[eq=%s G=%+.1f L=%+.1f M=%+.1f H=%+.1f preEQ=%.2f postEQ=%.2f fdr=%.2f] " +
+            "SMP=%.2f MSTR[preLim=%.2f postLim=%.2f limGR=%.1fdB] err[nan=%d clip=%d]",
+        if (deckAEq.enabled) "ON" else "OFF",
+        deckAEq.gainDb, deckAEq.lowDb, deckAEq.midDb, deckAEq.highDb,
+        preEqA, postEqA, postFaderA,
+        if (deckBEq.enabled) "ON" else "OFF",
+        deckBEq.gainDb, deckBEq.lowDb, deckBEq.midDb, deckBEq.highDb,
+        preEqB, postEqB, postFaderB,
+        samplePeak,
+        preLimMaster, postLimMaster, limiterGrDb,
+        nanCount, clipCount
+    )
 }
