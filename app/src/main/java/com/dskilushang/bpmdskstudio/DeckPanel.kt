@@ -785,7 +785,7 @@ private fun DeckPhaseOffsetStrip(
         ) {
             val midX = size.width * 0.5f
             drawRoundRect(
-                color = BpmHardwareColors.LcdTrackOff,
+                color = BpmHardwareColors.LcdGrid,
                 topLeft = Offset(0f, size.height * 0.25f),
                 size = Size(size.width, size.height * 0.5f),
                 cornerRadius = CornerRadius(1.dp.toPx())
